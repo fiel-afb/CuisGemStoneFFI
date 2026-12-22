@@ -1,11 +1,19 @@
 "
 A representation the gci type GciErrSType C structure, used to return GemStone error information to Pharo.
 Allocated on the C heap and must be freed.
+
+Cuis: an ExternalStructure (Pharo: FFIStructure). The members are described in #fieldsDesc, as in Pharo; the
+offsets and the size come from GciStructLayout, which applies the C alignment rules (UFFI does the same in
+Pharo). The Cuis structure compiler does not align, so #fields is the Cuis spec that GciStructLayout writes, with
+the padding spelled out. The OFFSET_ class variables are those offsets, 1-based, set in #initialize.
+GciThreadSafeInterface class>>checkStructLayoutsForVersion: compares #byteSize with the sizeof() known for the
+version of the client library, and refuses a version it does not know. #externalNew answers zeroed memory.
 "
 Class {
 	#name : 'GciErrSType',
-	#superclass : 'FFIStructure',
+	#superclass : 'ExternalStructure',
 	#classVars : [
+		'StructLayout',
 		'OFFSET_ARGCOUNT',
 		'OFFSET_ARGS',
 		'OFFSET_CATEGORY',
@@ -23,19 +31,69 @@ Class {
 	#package : 'GemStoneFFI'
 }
 
+{ #category : 'cuis extensions' }
+GciErrSType class >> externalNew [
+	"Cuis: zeroed, so #number reads 0 when the GCI wrote no error."
+	| s |
+	s := super externalNew.
+	1 to: self byteSize by: 8 do: [ :i | s getHandle uint64At: i put: 0 ].
+	^ s
+]
+
 { #category : 'ffi support' }
+GciErrSType class >> fields [
+	"Cuis: ExternalStructure>>fields, the spec that GciStructLayout derives from #fieldsDesc (padding written out)."
+	^ self layout cuisFields
+]
+
+{ #category : 'field definition' }
 GciErrSType class >> fieldsDesc [
-^ #(
-	OopType category;
-	OopType context;
-	OopType exceptionObj;
-	OopTypeArray10 args;
-	int32 number;
-	int32 argCount;
-	uint8 fatal;
-	CharArray1025 message;
-	CharArray1025 reason;
+	"Pharo: OopType category; OopType context; OopType exceptionObj; OopTypeArray10 args; int32 number;
+	int32 argCount; uint8 fatal; CharArray1025 message; CharArray1025 reason;
+	Cuis: the same members, as (type name) pairs; OopType, OopTypeArray10 and CharArray1025 are read from the
+	pool GciTypes (gci.ht: GCI_MAX_ERR_ARGS = 10, GCI_ERR_STR_SIZE = GCI_ERR_reasonSize = 1024)."
+	^ #(
+	(OopType category)
+	(OopType context)
+	(OopType exceptionObj)
+	(OopTypeArray10 args)
+	(int32 number)
+	(int32 argCount)
+	(uint8 fatal)
+	(CharArray1025 message)
+	(CharArray1025 reason)
 	)
+]
+
+{ #category : 'cuis extensions' }
+GciErrSType class >> initialize [
+	"GciErrSType initialize
+	Cuis: the 1-based byte offsets of the members, from the layout of #fieldsDesc."
+	StructLayout := nil.
+	OFFSET_CATEGORY := self offsetOf: #category.
+	OFFSET_CONTEXT := self offsetOf: #context.
+	OFFSET_EXCEPTIONOBJ := self offsetOf: #exceptionObj.
+	OFFSET_ARGS := self offsetOf: #args.
+	OFFSET_NUMBER := self offsetOf: #number.
+	OFFSET_ARGCOUNT := self offsetOf: #argCount.
+	OFFSET_FATAL := self offsetOf: #fatal.
+	OFFSET_MESSAGE := self offsetOf: #message.
+	OFFSET_REASON := self offsetOf: #reason.
+	self compileFields.
+	self byteSize = self layout byteSize ifFalse: [
+		self error: 'GciErrSType: the Cuis structure has ' , self byteSize printString , ' bytes, the layout ' , self layout byteSize printString ]
+]
+
+{ #category : 'cuis extensions' }
+GciErrSType class >> layout [
+	"The GciStructLayout of #fieldsDesc."
+	^ StructLayout ifNil: [ StructLayout := GciStructLayout fieldsDesc: self fieldsDesc ]
+]
+
+{ #category : 'cuis extensions' }
+GciErrSType class >> offsetOf: aName [
+	"The 1-based offset of a member, as the accessors of ExternalAddress count."
+	^ (self layout offsetOf: aName) + 1
 ]
 
 { #category : 'accessing structure variables' }
@@ -52,14 +110,16 @@ GciErrSType >> argCount: anObject [
 
 { #category : 'accessing structure variables' }
 GciErrSType >> args [
-	"This method was automatically generated"
-	^(FFITypeArray ofType: #FFIUInt64 size: 10) fromHandle: (handle copyFrom: OFFSET_ARGS to: OFFSET_ARGS + 79)
+	"This method was automatically generated
+	Cuis: an Array of the 10 OOPs (Pharo: an FFITypeArray)."
+	^ (0 to: 9) collect: [ :i | handle unsignedLongLongAt: OFFSET_ARGS + (8 * i) ]
 ]
 
 { #category : 'accessing structure variables' }
 GciErrSType >> args: anObject [
-	"This method was automatically generated"
-	handle replaceFrom: OFFSET_ARGS to: OFFSET_ARGS + 79 with: anObject getHandle startingAt: 1
+	"This method was automatically generated
+	Cuis: from a collection of up to 10 OOPs."
+	anObject withIndexDo: [ :oop :i | handle unsignedLongLongAt: OFFSET_ARGS + (8 * (i - 1)) put: oop ]
 ]
 
 { #category : 'accessing structure variables' }
@@ -76,7 +136,12 @@ GciErrSType >> category: anObject [
 
 { #category : 'accessing structure variables' }
 GciErrSType >> context [
-	"This method was automatically generated"
+	"This method was automatically generated.
+	Cuis: the OOP of the GsProcess the gem left suspended at the error (OOP_NIL when none, as for a compile error).
+	The most dangerous field of the struct: holding it is holding a stack, a transaction and one of the stone's
+	sessions. Who may hold it: GciThreadSafeInterface>>prepareError: discards it (GciTsClearStack) before the
+	GciError is signaled, unless keepErrorContext; then an extension package may keep
+	the suspended process, owned by the interface, and hold it (the exception never does: it carries the Integer only)."
 	^handle unsignedLongLongAt: OFFSET_CONTEXT
 ]
 
@@ -112,18 +177,21 @@ GciErrSType >> fatal: anObject [
 
 { #category : 'accessing structure variables' }
 GciErrSType >> message [
-	"This method was automatically generated"
-	"^(FFITypeArray ofType: #FFICharacterType size: 1025) fromHandle: (handle copyFrom: OFFSET_MESSAGE to: OFFSET_MESSAGE + 1024)"
-	|rs |
-	rs := ReadStream on: (handle copyFrom: OFFSET_MESSAGE to: OFFSET_MESSAGE + 1024) asString.
-	^rs upTo: Character null
+	"This method was automatically generated
+	Cuis: the bytes up to the NUL, as UTF-8 (#stringFromBytes:)."
+	^ self class stringFromBytes: (handle bytesAt: OFFSET_MESSAGE maxLength: 1025 stopAtNullByte: true)
 
 ]
 
 { #category : 'accessing structure variables' }
 GciErrSType >> message: anObject [
-	"This method was automatically generated"
-	handle replaceFrom: OFFSET_MESSAGE to: OFFSET_MESSAGE + 1024 with: anObject getHandle startingAt: 1
+	"This method was automatically generated
+	Cuis: the UTF-8 bytes of a string, NUL terminated, up to 1024."
+	| bytes |
+	bytes := anObject asString asUtf8Bytes.
+	bytes := bytes copyFrom: 1 to: (bytes size min: 1024).
+	bytes withIndexDo: [ :b :i | handle uint8At: OFFSET_MESSAGE + i - 1 put: b ].
+	handle uint8At: OFFSET_MESSAGE + bytes size put: 0
 ]
 
 { #category : 'accessing structure variables' }
@@ -140,16 +208,18 @@ GciErrSType >> number: anObject [
 
 { #category : 'accessing structure variables' }
 GciErrSType >> reason [
-	"This method was automatically generated"
-	"^(FFITypeArray ofType: #FFICharacterType size: 1025) fromHandle: (handle copyFrom: OFFSET_REASON to: OFFSET_REASON + 1024)"
-	
-	|rs |
-	rs := ReadStream on: (handle copyFrom: OFFSET_REASON to: OFFSET_REASON + 1024) asString.
-	^rs upTo: Character null
+	"This method was automatically generated
+	Cuis: the bytes up to the NUL, as UTF-8 (#stringFromBytes:)."
+	^ self class stringFromBytes: (handle bytesAt: OFFSET_REASON maxLength: 1025 stopAtNullByte: true)
 ]
 
 { #category : 'accessing structure variables' }
 GciErrSType >> reason: anObject [
-	"This method was automatically generated"
-	handle replaceFrom: OFFSET_REASON to: OFFSET_REASON + 1024 with: anObject getHandle startingAt: 1
+	"This method was automatically generated
+	Cuis: the UTF-8 bytes of a string, NUL terminated, up to 1024."
+	| bytes |
+	bytes := anObject asString asUtf8Bytes.
+	bytes := bytes copyFrom: 1 to: (bytes size min: 1024).
+	bytes withIndexDo: [ :b :i | handle uint8At: OFFSET_REASON + i - 1 put: b ].
+	handle uint8At: OFFSET_REASON + bytes size put: 0
 ]
