@@ -1,9 +1,13 @@
 "
 Abstract superclass for Gci interfaces. Contains behavior used by both the thread-safe and non-thread-safe subclasses.
+
+Cuis: my superclass is ExternalLibrary (PharoGemStoneFFI: Object). In Cuis a callout method declared with a
+<cdecl:> pragma and no module runs against the library whose name its receiver holds, so each instance
+is the library at its #gsLibraryPath (Pharo: ffiCall: ... library: self gsLibraryPath).
 "
 Class {
 	#name : 'GciInterface',
-	#superclass : 'Object',
+	#superclass : 'ExternalLibrary',
 	#instVars : [
 		'gsVersionString',
 		'gsLibraryPath'
@@ -331,6 +335,12 @@ GciInterface >> convertStringToExternalArgOrNull: byteString memoryTracker: trac
 ^self class convertStringToExternalArgOrNull: byteString memoryTracker: tracker
 ]
 
+{ #category : 'cuis extensions' }
+GciInterface class >> ffiMutex [
+	"The mutex of every GCI call (#ffiDo:), for GsSessionGuard, which is not a GciInterface."
+	^ FfiMutex
+]
+
 { #category : 'accessing' }
 GciInterface >> ffiDo: aBlock [ 
 	"Evaluate aBlock within the FFI mutex, ensuring that multiple processes don't simultaneously attempt to make calls with different versions"
@@ -348,10 +358,14 @@ GciInterface >> gsLibraryPath [
 
 { #category : 'accessing' }
 GciInterface >> gsLibraryPath: aByteString [
-"aByteString is expected to be the full path to the gci library and must exist."
-	(File isFile: aByteString)
-		ifFalse:[^ FileDoesNotExistException signalWithFile: (File named: aByteString) writeMode: false] .
+"aByteString is expected to be the full path to the gci library and must exist.
+Cuis: FileEntry>>exists (Pharo: File isFile:); the path also becomes the name of the ExternalLibrary (the
+module the callouts run against)."
+	aByteString asFileEntry exists
+		ifFalse:[^ FileDoesNotExistException new signal: 'GemStone library not found: ' , aByteString] .
 	gsLibraryPath := aByteString .
+	name := aByteString asUtf8BytesOrByteString.
+	handle := ExternalAddress new.
 
 ]
 
@@ -363,6 +377,13 @@ GciInterface >> gsVersionString [
 { #category : 'accessing' }
 GciInterface >> gsVersionString: anObject [
 	gsVersionString := anObject
+]
+
+{ #category : 'cuis extensions' }
+GciInterface >> initialize [
+	"Cuis: ExternalLibrary>>initialize takes the module name from the class (#moduleName); here it comes
+	from #gsLibraryPath:, per instance."
+	handle := ExternalAddress new
 ]
 
 { #category : 'accessing' }
