@@ -1,8 +1,11 @@
+"
+Cuis: the test of PharoGemStoneFFI, unchanged (#assert:identicalTo: is GemStoneFFITestCase's).
+"
 Class {
 	#name : 'GciInterfaceTest',
 	#superclass : 'GemStoneFFITestCase',
 	#category : 'Tests-GemStoneFFI',
-	#package : 'GemStoneFFI-Tests'
+	#package : 'Tests-GemStoneFFI'
 }
 
 { #category : 'tests' }
@@ -17,4 +20,10 @@ self
 	assert: (GciInterface asLocalObject: 5330) identicalTo: 666 ;
 	assert: (GciInterface asLocalObject: GciInterface OOP_CLASS_SYMBOL) identicalTo: Object .
 ^ self
+]
+
+{ #category : 'cuis extensions' }
+GciInterfaceTest >> needsStone [
+	"Cuis: no login, so no leak check."
+	^ false
 ]
