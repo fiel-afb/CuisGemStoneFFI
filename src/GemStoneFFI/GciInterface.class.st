@@ -90,17 +90,26 @@ GciInterface class >> OOP_TAG_SPECIAL_MASK [
 GciInterface class >> addLibraryPathToSystemPath: aByteString [
 
 "On windows, add the library path to the system PATH so windows can find the vc runtime dll files.
-See bug 48680. "
-Smalltalk os isWindows ifTrue:[ |path|
-	path := Smalltalk os environment at: 'PATH' .
-	(path includesSubstring: aByteString)
-		ifFalse:[ 
-			|ws|
-			ws := WriteStream with: path.
-			path last == $; ifFalse:[ ws nextPut: $;].
-			ws nextPutAll: aByteString.
-			Smalltalk os environment at: 'PATH' put: ws contents .
-	].
+See bug 48680.
+Cuis: the VM process environment can only be changed through OSProcess, and only where its process accessor
+can write it (#environmentAt:put:). The Windows accessor of OSProcess cannot (WindowsProcess>>environmentAt:put:
+exists but sends it to WindowsOSProcessAccessor, which does not implement it), so on Windows this does nothing,
+with or without OSProcess. Nothing is lost: the Cuis VM loads the library by its full path, and Windows then
+finds libssl and the vcruntime DLLs of the 3.7.6 client libraries in the same folder."
+| osp env path accessor |
+self isWindows ifFalse: [ ^ self ].
+osp := Smalltalk at: #OSProcess ifAbsent: [ ^ self ].
+env := osp thisOSProcess.
+accessor := (env respondsTo: #processAccessor) ifTrue: [ env processAccessor ] ifFalse: [ nil ].
+(accessor notNil and: [ accessor respondsTo: #environmentAt:put: ]) ifFalse: [ ^ self ].
+path := (env environmentAt: 'PATH') ifNil: [ '' ].
+(path includesSubString: aByteString)
+	ifFalse:[
+		|ws|
+		ws := WriteStream with: path.
+		(path notEmpty and: [ path last ~~ $; ]) ifTrue:[ ws nextPut: $;].
+		ws nextPutAll: aByteString.
+		env environmentAt: 'PATH' put: ws contents .
 ].
 ^ self
 ]
@@ -159,6 +168,14 @@ GciInterface class >> composeLibraryFileNameForGsVersion: aVerString [
 ^ self fileNameStem , aVerString, '-', self vmMemoryModel asString, '.', self sharedLibraryExtension
 ]
 
+{ #category : 'cuis extensions' }
+GciInterface class >> composeProductTreeLibraryPathForGsVersion: aGsVerString [
+	"Cuis extension (not in PharoGemStoneFFI). The library directly in #libraryDirectory, as in the lib/
+	directory of a GemStone server product tree (GemStone64Bit3.7.6-x86_64.Linux/lib). Used by
+	#newForGsVersion: when the clientlibs layout (<dir>/<version>/<64>bit/) has no library."
+	^ self libraryDirectory , (String with: self separator) , (self composeLibraryFileNameForGsVersion: aGsVerString)
+]
+
 { #category : 'converting' }
 GciInterface class >> convertStringToExternalArgOrNull: byteString memoryTracker: tracker [
 
@@ -187,7 +204,10 @@ GciInterface class >> gemstoneLibraryEnvVarName [
 
 { #category : 'library path' }
 GciInterface class >> gemstoneLibraryPathFromEnv [
-^Smalltalk os environment at: self gemstoneLibraryEnvVarName  ifAbsent:[ nil ]
+"Cuis: the environment is read through OSProcess; without it, nil."
+| v |
+v := (Smalltalk at: #OSProcess ifAbsent: [ ^ nil ]) thisOSProcess environmentAt: self gemstoneLibraryEnvVarName.
+^ (v isNil or: [ v isEmpty ]) ifTrue: [ nil ] ifFalse: [ v ]
 ]
 
 { #category : 'initialize' }
@@ -210,15 +230,11 @@ GciInterface class >> isWindows [
 { #category : 'library path' }
 GciInterface class >> libraryDirectory [
 
+"Cuis: there is no file dialog to ask for the directory (and the package runs headless), so when it is
+not set and GEMSTONE_LIB_DIR cannot be read, an error is signaled."
 GemStoneLibraryDirectory ifNil:[
 	(GemStoneLibraryDirectory := self gemstoneLibraryPathFromEnv)  ifNil:[
-	|fd|
-	fd :=FileDialogWindow basicNew
-        previewType: nil;
-        initialize ;
-        title: 'Select GemStone Library Directory';
-        answerPathName.
-	self libraryDirectory: fd openModal answer ].
+	^ self error: 'GemStone library directory not set: GciInterface libraryDirectory: ''/path/to/clientlibs''' ].
 ].
 ^ GemStoneLibraryDirectory
 ]
@@ -228,8 +244,12 @@ GciInterface class >> libraryDirectory: aDirString [
 
 "Sets the GemStone shared library directory. Subdirectories of this directory will be dotted version names such as 3.6.1, 3.6.2, etc.
 Note that this is NOT the same as a $GEMSTONE product tree.
-aDirString should not end with a trailing directory separator, which is removed if present."
-GemStoneLibraryDirectory := aDirString trimRight:[ :char| char == self separator] .
+aDirString should not end with a trailing directory separator, which is removed if present.
+Cuis: the trailing separators are removed with a loop (Pharo: trimRight:)."
+| dir |
+dir := aDirString.
+[ dir notEmpty and: [ dir last == self separator ] ] whileTrue: [ dir := dir copyFrom: 1 to: dir size - 1 ].
+GemStoneLibraryDirectory := dir .
 self initialize .
 GsSession initialize.
 ]
@@ -243,11 +263,16 @@ GciInterface class >> libraryDirectoryIsSet [
 { #category : 'instance creation' }
 GciInterface class >> newForGsVersion: gsVersionString [
 
-| result |
-result := self new gsVersionString: gsVersionString ; gsLibraryPath: (self composeCompleteLibraryPathForGsVersion: gsVersionString) .
+"Cuis: when the clientlibs layout has no library file, the lib/ directory of a product tree is tried
+(#composeProductTreeLibraryPathForGsVersion:)."
+| result path |
+path := self composeCompleteLibraryPathForGsVersion: gsVersionString.
+(path asFileEntry exists not and: [ (self composeProductTreeLibraryPathForGsVersion: gsVersionString) asFileEntry exists ])
+	ifTrue: [ path := self composeProductTreeLibraryPathForGsVersion: gsVersionString ].
+result := self new gsVersionString: gsVersionString ; gsLibraryPath: path .
 "Windows needs this ext line. See bug 48680"
 "Do this after the above code so the library file is verified to exist."
-self addLibraryPathToSystemPath: (self composeCompleteLibraryDirectoryPathForGsVersion:  gsVersionString ) . 
+self addLibraryPathToSystemPath: path asFileEntry parent pathName . 
 ^result
 ]
 
