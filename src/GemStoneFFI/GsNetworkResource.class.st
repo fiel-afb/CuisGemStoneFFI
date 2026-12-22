@@ -114,7 +114,8 @@ GsNetworkResource >> host [
 
 { #category : 'accessing' }
 GsNetworkResource >> host: anObject [
-	host := self trimBoth: anObject
+	"Cuis: nil or empty is refused here, not at login."
+	host := self trimRequired: anObject named: 'host'
 ]
 
 { #category : 'accessing' }
@@ -134,7 +135,8 @@ GsNetworkResource >> name [
 
 { #category : 'accessing' }
 GsNetworkResource >> name: anObject [
-	name := self trimBoth: anObject
+	"Cuis: nil or empty is refused here, not at login."
+	name := self trimRequired: anObject named: 'name'
 ]
 
 { #category : 'accessing' }
@@ -144,12 +146,26 @@ GsNetworkResource >> netldi [
 
 { #category : 'accessing' }
 GsNetworkResource >> netldi: anObject [
-	netldi := self trimBoth: anObject asString
+	"Cuis: nil or empty is refused here, not at login (nil asString would be 'nil')."
+	netldi := self trimRequired: (anObject ifNotNil: [ anObject asString ]) named: 'netldi'
 ]
 
 { #category : 'trimming' }
 GsNetworkResource >> trimBoth: anObj [
 
-"Fix issue #5"
-^ anObj ifNil:[ nil ] ifNotNil:[ anObj trimBoth ]
+"Fix issue #5
+Cuis: withBlanksTrimmed (Pharo: trimBoth)."
+^ anObj ifNil:[ nil ] ifNotNil:[ anObj withBlanksTrimmed ]
+]
+
+{ #category : 'cuis extensions' }
+GsNetworkResource >> trimRequired: anObj named: aFieldName [
+
+"Cuis: a required field (host, name, netldi) trimmed, or an error naming it if nil or empty.
+Only what is surely wrong is refused: the NRS syntax itself is the stone's to judge."
+| trimmed |
+trimmed := self trimBoth: anObj.
+(trimmed isNil or: [ trimmed isEmpty ]) ifTrue: [
+	^ self error: 'GsNetworkResource: ' , aFieldName , ' must not be empty' ].
+^ trimmed
 ]
