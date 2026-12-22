@@ -164,10 +164,12 @@ GciInterface class >> convertStringToExternalArgOrNull: byteString memoryTracker
 
 "Converts a byteString to an external string which can be passed to the FFI as a C string.
 Converts empty strings or nils to NULL in C.
-For non-empy strings, add the result to tracker so the caller can free the memory when appropriate."
-^(byteString isNotNil and:[ byteString isNotEmpty ] ) 
-	ifTrue:[tracker add: (GsExternalByteString newFromByteString: byteString trimBoth) ]
-	ifFalse:[ FFIExternalObject null]
+For non-empy strings, add the result to tracker so the caller can free the memory when appropriate.
+Cuis: #notNil/#notEmpty/#withBlanksTrimmed (Pharo: isNotNil/isNotEmpty/trimBoth); the null is
+GsExternalByteString null (Pharo: FFIExternalObject null)."
+^(byteString notNil and:[ byteString notEmpty ] ) 
+	ifTrue:[tracker add: (GsExternalByteString newFromByteString: byteString withBlanksTrimmed) ]
+	ifFalse:[ GsExternalByteString null]
 ]
 
 { #category : 'subclassresponsibility' }
