@@ -1,0 +1,366 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:22 -0300
+Subject: [PATCH 19/33] GsSession, GsSessionGuard: weak registry, logout by
+ finalization
+
+GsSession's registry is weak (a WeakIdentitySet; PharoGemStoneFFI: IdentitySet). A session the program
+drops without a logout is garbage collected, and the finalization of its GciThreadSafeInterface (the Cuis
+FinalizationRegistry) logs it out with GciTsNbLogout from a background process. The executor is a
+GsSessionGuard: it holds only the GciSession handle and the library path and knows only GciTsNbLogout.
+GsSession logoutAll logs out every session still in the registry and every interface still logged in that
+the registry no longer reaches (#loggedInInterfaces, a weak registry). What the guard logged out on its own
+is in GsSession droppedSessions (the last 100) and droppedSessionCount. #forgetSession runs inside the FFI
+mutex with the logout.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ .../GciThreadSafeInterface.class.st           | 69 ++++++++++++--
+ src/GemStoneFFI/GsSession.class.st            | 78 +++++++++++++--
+ src/GemStoneFFI/GsSessionGuard.class.st       | 95 +++++++++++++++++++
+ 3 files changed, 226 insertions(+), 16 deletions(-)
+ create mode 100644 src/GemStoneFFI/GsSessionGuard.class.st
+
+diff --git a/src/GemStoneFFI/GciThreadSafeInterface.class.st b/src/GemStoneFFI/GciThreadSafeInterface.class.st
+index 8daccad..16ad12c 100755
+--- a/src/GemStoneFFI/GciThreadSafeInterface.class.st
++++ b/src/GemStoneFFI/GciThreadSafeInterface.class.st
+@@ -149,6 +149,18 @@ GciThreadSafeInterface class >> version: aVersionString isOlderThan: otherVersio
+ 	^ false
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface class >> loggedInInterfaces [
++	"The interfaces logged in now (a weak registry: one the program dropped is not kept alive by it). GsSession
++	class>>logoutAll uses it to reach sessions that only an object of an extension package still holds."
++	^ (LoggedIn ifNil: [ #() ]) asArray select: [ :each | each notNil and: [ each hasLiveSession ] ]
++]
++
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface class >> loggedInRegistry [
++	^ LoggedIn ifNil: [ LoggedIn := WeakIdentitySet new ]
++]
++
+ { #category : 'cuis extensions' }
+ GciThreadSafeInterface class >> majorMinorOf: aVersionString [
+ 	"'3.7.6' -> '3.7'"
+@@ -596,6 +608,35 @@ tracker freeAll.
+ ^ true
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> forgetSession [
++	"The gem side is gone: no session, no call in progress, and nothing that extensions kept about it; my
++	finalization is no longer needed (#guardSession), nor my place among the logged-in interfaces. Before the
++	properties go, an extension package that kept suspended processes ends them
++	(#endSuspendedProcesses, a hook: the gem dropped them with the session; their objects must know)."
++	(self respondsTo: #endSuspendedProcesses) ifTrue: [ [ self endSuspendedProcesses ] on: Error do: [ :e | e return: nil ] ].
++	session := nil.
++	properties := nil.
++	inCall := false.
++	self class loggedInRegistry remove: self ifAbsent: [ nil ].
++	sessionGuard ifNotNil: [ :guard |
++		sessionGuard := nil.
++		FinalizationRegistry default remove: self ifAbsent: [ nil ].
++		guard forget ]
++]
++
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> guardSession [
++	"Just logged in: register my finalization (the Cuis FinalizationRegistry, ephemerons), with as executor a
++	GsSessionGuard that holds only the GciSession handle and the library path (see the class comment); it does not
++	reach me, so it does not keep me alive. And join the weak registry of logged-in interfaces."
++	| guard |
++	guard := GsSessionGuard session: session library: gsLibraryPath.
++	sessionGuard := guard.
++	FinalizationRegistry default add: self executor: (ObjectFinalizer new receiver: guard selector: #sessionCollected).
++	self class loggedInRegistry add: self
++]
++
+ { #category : 'cuis ffi calls' }
+ GciThreadSafeInterface >> gciTsBreak: sess hard: hardBool gsError: gsError [
+ 	"BoolType GciTsBreak(GciSession sess, BoolType hard, GciErrSType *err)"
+@@ -771,6 +812,13 @@ result == 0 ifTrue:[ ^ false ].
+ ^ self error: ('Unexpected result from gciTsNbPoll call: ', result asString)
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> hasLiveSession [
++	"Logged in, and the session was not logged out by my GsSessionGuard (which nulls the handle: I am then only
++	waiting to be collected)."
++	^ session notNil and: [ session isNull not ]
++]
++
+ { #category : 'cuis extensions' }
+ GciThreadSafeInterface >> isInCall [
+ 	"Is a non-blocking call in progress on the session (inCall: from #executeStringNb: to its result, and around
+@@ -887,16 +935,17 @@ GciThreadSafeInterface >> logout [
+ { #category : 'Login' }
+ GciThreadSafeInterface >> logoutNbNoError [
+ 
+-"Logout the session and do not wait for a response from the gem."
++"Logout the session and do not wait for a response from the gem.
++Cuis: gsError getHandle; #forgetSession, inside the FFI mutex with the logout, so that no other process (of an
++extension package, say) can make a GCI call with the freed GciSession in between."
+ | tracker gsError |
+ self isLoggedIn ifFalse:[
+-	^ true 
++	^ true
+ ].
+ 
+ tracker := GsMemoryTracker new.
+ gsError := tracker add: GciErrSType externalNew .
+-self ffiDo:[ self gciTsNbLogout: session gsError: gsError ].
+-session := nil.
++self ffiDo:[ self gciTsNbLogout: session gsError: gsError getHandle. self forgetSession ].
+ tracker freeAll.
+ ^true
+ 
+@@ -914,7 +963,8 @@ GciThreadSafeInterface >> logoutNoError: noError [
+ 
+ "Logout the session. If noError is true, then errors are ignored and no exceptions are raised.
+ If noError is false, raise an exception if the session is already logged out or if the FFI call returns
+-anything but 1."
++anything but 1.
++Cuis: gsError getHandle; #forgetSession, inside the FFI mutex with the logout (see #logoutNbNoError)."
+ | result tracker gsError |
+ self isLoggedIn ifFalse:[
+ 	^  noError ifTrue:[ true ] ifFalse:[ self error: 'session is not logged in' ].
+@@ -922,8 +972,7 @@ self isLoggedIn ifFalse:[
+ 
+ tracker := GsMemoryTracker new.
+ gsError := tracker add: GciErrSType externalNew .
+-result := self ffiDo:[ self gciTsLogout: session gsError: gsError ].
+-session := nil.
++result := self ffiDo:[ | r | r := self gciTsLogout: session gsError: gsError getHandle. self forgetSession. r ].
+ ((result == 1) or:[ noError]) ifTrue:[
+ 	tracker freeAll.
+ 	^true
+@@ -1036,6 +1085,12 @@ GciThreadSafeInterface >> releaseOopsInGem: oops [
+ 	tracker freeAll
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> session [
++	"The GciSession handle (an ExternalAddress), or nil."
++	^ session
++]
++
+ { #category : 'cuis extensions' }
+ GciThreadSafeInterface >> softBreak [
+ 	"GciTsBreak(sess, FALSE): the gem signals error 6003 in the code it runs."
+diff --git a/src/GemStoneFFI/GsSession.class.st b/src/GemStoneFFI/GsSession.class.st
+index 35fd0dd..afdd253 100755
+--- a/src/GemStoneFFI/GsSession.class.st
++++ b/src/GemStoneFFI/GsSession.class.st
+@@ -5,7 +5,22 @@ Instance Variables
+ 	gciInterface:			<GciLegacyInterface or GciThreadSafeInterface >
+ 	sessionParameters:		<GsSessionParameters >
+ 
+-
++Cuis: the public API of a session, in one place (everything else reaches the interface by doesNotUnderstand:):
++- creation: class>>newForGsVersion:threadSafe:, class>>newForGsVersion:threadSafe:stone:host:netldi:,
++  sessionParameters:.
++- flags of the Cuis port, before the login (explicit here, delegated to the GciThreadSafeInterface; off by
++  default, as PharoGemStoneFFI behaves): nonBlocking:/nonBlocking, probeNetldi:/probeNetldi, timeout:/timeout,
++  keepErrorContext:/keepErrorContext.
++- login and logout: loginWithGsUser:password:, loginWithGsUser:password:hostUserId:hostPassword:, logout,
++  logoutNoError, logoutNbNoError, isLoggedIn.
++- execution (PharoGemStoneFFI): executeString:, executeStringAndFetchResultString:(maxResultSize:),
++  executeStringAndFetchResultByteArray:(maxResultSize:), executeStringNb:, getNbCallStatusWithMaxDelay:,
++  blockAndFetchNbResult, executeStringAndDetachNb:.
++- the gem: gemSessionId, gemProcessId, gemLogFileName, gemLogFileNameContents, keepGemLog; versions:
++  clientVersionString(Short), serverVersionString(Short), gciVersionString.
++- the class: allSessions (weak registry), logoutAll, droppedSessions / droppedSessionCount (sessions the
++  GsSessionGuard logged out because their interface was garbage collected while logged in).
++Version strings ('3.7.6', '3.10.0') are parsed on the dots (class>>gsVersionPartsFromString:), not by position.
+ "
+ Class {
+ 	#name : 'GsSession',
+@@ -15,7 +30,9 @@ Class {
+ 		'sessionParameters'
+ 	],
+ 	#classVars : [
+-		'AllSessions'
++		'AllSessions',
++		'DroppedSessionCount',
++		'DroppedSessions'
+ 	],
+ 	#category : 'GemStoneFFI',
+ 	#package : 'GemStoneFFI'
+@@ -182,14 +199,16 @@ GsSession class >> gsPatchVersionFromString: aString [
+ { #category : 'class initialization' }
+ GsSession class >> initialize [ 
+ 
+-"Init class var"
+-AllSessions ifNil:[ AllSessions := IdentitySet new ].
++"Init class var
++Cuis: a WeakIdentitySet (Pharo: IdentitySet), so that a session the program drops without a logout can be
++garbage collected; then the finalization of its GciThreadSafeInterface logs it out (#guardSession there).
++A registry left by an earlier version of the package is converted."
++(AllSessions isNil or: [ (AllSessions isKindOf: WeakIdentitySet) not ])
++	ifTrue: [ AllSessions := WeakIdentitySet withAll: (AllSessions ifNil: [ #() ]) asArray ].
+ 
+-"Add startup hook to clear stale sessions."
+-(SessionManager default hasRegistered: self name asString)
+-  ifFalse:[ SessionManager default register: (ClassSessionHandler forClassNamed: self name asString)
+-				inCategory: SessionManager default systemCategory.
+-		].
++"Add startup hook to clear stale sessions.
++Cuis: the startup list of Smalltalk (Pharo: SessionManager)."
++Smalltalk addToStartUpList: self.
+ ]
+ 
+ { #category : 'version management' }
+@@ -274,6 +293,47 @@ GsSession class >> shutdown: aBool [
+ Transcript show: ('Got shutdown:', aBool asString)
+ ]
+ 
++{ #category : 'cuis extensions' }
++GsSession class >> droppedSessionCount [
++	"How many sessions the GsSessionGuard logged out since the image started, because their interface was garbage
++	collected while logged in (the program dropped the session without a logout)."
++	^ DroppedSessionCount ifNil: [ 0 ]
++]
++
++{ #category : 'cuis extensions' }
++GsSession class >> droppedSessions [
++	"The last 100 sessions the GsSessionGuard logged out (#noteDroppedSession:reason:), oldest first, each an Array:
++	{ DateAndTime of the logout. the GciSession handle, as text (the gem's session number is not known: the guard
++	never executes). the reason }. See #droppedSessionCount for the total."
++	^ (DroppedSessions ifNil: [ #() ]) asArray
++]
++
++{ #category : 'cuis extensions' }
++GsSession class >> noteDroppedSession: handleText reason: aString [
++	"Sent by GsSessionGuard>>logoutNb after GciTsNbLogout of a session whose interface was garbage collected while
++	logged in: the finalization cleanup becomes visible here (#droppedSessions, #droppedSessionCount)."
++	DroppedSessionCount := self droppedSessionCount + 1.
++	DroppedSessions ifNil: [ DroppedSessions := OrderedCollection new ].
++	DroppedSessions addLast: { DateAndTime now. handleText. aString }.
++	[ DroppedSessions size > 100 ] whileTrue: [ DroppedSessions removeFirst ]
++]
++
++{ #category : 'cuis extensions' }
++GsSession class >> logoutAll [
++	"Log out every session still logged in: those of the registry, and the interfaces logged in that the registry no
++	longer reaches (GciThreadSafeInterface class>>loggedInInterfaces). The registry is weak: a GsSession the program
++	dropped leaves it when the garbage collector takes it, and its interface may still be alive and logged in,
++	held by another object; it is logged out here too. Answers how many sessions were logged out here, an Integer;
++	the sessions the GsSessionGuard already logged out on its own are in #droppedSessions (#droppedSessionCount)."
++
++	| all n |
++	all := (AllSessions asArray reject: [ :each | each isNil ]).
++	n := 0.
++	all do: [ :each | each isLoggedIn ifTrue: [ n := n + 1 ]. each logoutNoError ].
++	GciThreadSafeInterface loggedInInterfaces do: [ :each | n := n + 1. each logoutNoError ].
++	^ n
++]
++
+ { #category : 'system startup' }
+ GsSession class >> startUp: coldStart [
+ 
+diff --git a/src/GemStoneFFI/GsSessionGuard.class.st b/src/GemStoneFFI/GsSessionGuard.class.st
+new file mode 100644
+index 0000000..c1e5c4e
+--- /dev/null
++++ b/src/GemStoneFFI/GsSessionGuard.class.st
+@@ -0,0 +1,95 @@
++"
++Cuis (not in PharoGemStoneFFI): the guard of a logged-in GciThreadSafeInterface. I hold only the GciSession
++handle (the interface's own ExternalData, whose address I null after my logout) and the path of the client
++library, and I know one GCI function, GciTsNbLogout. I am not a GciInterface: I cannot execute, I am not
++counted among the interfaces, and my logout cannot touch an interface in use (I act only once the garbage
++collector has taken the interface; then I null its handle, so that it is never used for a call again).
++
++GciThreadSafeInterface>>guardSession registers the interface in the Cuis FinalizationRegistry with me as the
++executor (#sessionCollected). If the interface is garbage collected while still logged in (the program dropped
++its GsSession, and everything else that reached the interface, without a logout), the finalization tells me and
++I log the session out (GciTsNbLogout, from a background process), so the gem does not stay until the VM quits,
++and I record it in GsSession class>>droppedSessions (the cleanup is visible, not silent).
++A logout of the interface removes the registration and makes me forget the session (#forget).
++"
++Class {
++	#name : 'GsSessionGuard',
++	#superclass : 'ExternalLibrary',
++	#instVars : [
++		'session'
++	],
++	#category : 'GemStoneFFI',
++	#package : 'GemStoneFFI'
++}
++
++{ #category : 'instance creation' }
++GsSessionGuard class >> session: aGciSession library: aLibraryPath [
++	^ self new setSession: aGciSession library: aLibraryPath
++]
++
++{ #category : 'ffi calls' }
++GsSessionGuard >> gciTsNbLogout: sess gsError: gsError [
++	"BoolType GciTsNbLogout(GciSession sess, GciErrSType *err); the library is my name (see #setSession:library:)."
++	<cdecl: int32 'GciTsNbLogout' (void* void*)>
++	^ self externalCallFailed
++]
++
++{ #category : 'initialization' }
++GsSessionGuard >> initialize [
++	"ExternalLibrary>>initialize takes the module name from the class; mine comes from #setSession:library:."
++	handle := ExternalAddress new
++]
++
++{ #category : 'accessing' }
++GsSessionGuard >> forget [
++	"The interface logged out (or lost the session): nothing to guard."
++	session := nil
++]
++
++{ #category : 'testing' }
++GsSessionGuard >> isGuarding [
++	^ session notNil
++]
++
++{ #category : 'logout' }
++GsSessionGuard >> logoutNb [
++	"GciTsNbLogout of the session, inside the FFI mutex. The callout's cached function address is cleared first, so
++	that it is looked up in my library (as GciInterface class>>resetFfiMethods does when versions change)."
++	| s gsError lit |
++	s := session.
++	s ifNil: [ ^ self ].
++	session := nil.
++	lit := (self class compiledMethodAt: #gciTsNbLogout:gsError:) literalAt: 1.
++	gsError := GciErrSType externalNew.
++	[ GciInterface ffiMutex critical: [
++		((lit isKindOf: ExternalFunction) and: [ lit getHandle notNil ]) ifTrue: [ lit getHandle beNull ].
++		self gciTsNbLogout: s gsError: gsError getHandle.
++		"The handle is the interface's own object (an ExternalData): with its address nulled in place, the
++		interface (which the finalization keeps until it is really collected, and a weak registry can still
++		answer) no longer counts as logged in (GciThreadSafeInterface>>hasLiveSession) and is never used for a
++		call again."
++		(s isKindOf: ExternalAddress) ifTrue: [ s beNull ] ifFalse: [ s getHandle beNull ] ] ]
++			ensure: [ gsError free ].
++	GsSession noteDroppedSession: s printString reason: 'interface garbage collected while logged in: GciTsNbLogout by its GsSessionGuard'
++]
++
++{ #category : 'printing' }
++GsSessionGuard >> printOn: aStream [
++	aStream nextPutAll: 'a GsSessionGuard'; nextPutAll: (session isNil ifTrue: [ ' (nothing to guard)' ] ifFalse: [ ' (guarding a session)' ])
++]
++
++{ #category : 'finalization' }
++GsSessionGuard >> sessionCollected [
++	"Sent by the finalization process: the interface I guard was garbage collected while logged in. The logout
++	(GciTsNbLogout: it does not wait for the gem) runs in a background process, not in the finalization process."
++	session ifNil: [ ^ self ].
++	[ [ self logoutNb ] on: Error do: [ :e | e return: nil ] ]
++		forkAt: Processor userBackgroundPriority named: 'GemStoneFFI: logout of a collected session'
++]
++
++{ #category : 'initialization' }
++GsSessionGuard >> setSession: aGciSession library: aLibraryPath [
++	session := aGciSession.
++	name := aLibraryPath asUtf8BytesOrByteString.
++	handle := ExternalAddress new
++]
+-- 
+2.53.0.windows.1
+

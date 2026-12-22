@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:25 -0300
+Subject: [PATCH 28/33] GsSessionTest: configuration, safety flags, no gem logs
+ left on the stone's host
+
+newLoggedInSession takes user and password from the configuration and keeps no gem log; newSession is
+made safe before its login when GemStoneFFITestCase safe. String where Pharo had ByteString; no timeLimit:
+in Cuis' TestCase.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/Tests-GemStoneFFI/GsSessionTest.class.st | 36 +++++++++++++-------
+ 1 file changed, 24 insertions(+), 12 deletions(-)
+
+diff --git a/src/Tests-GemStoneFFI/GsSessionTest.class.st b/src/Tests-GemStoneFFI/GsSessionTest.class.st
+index 27bca51..80348ce 100755
+--- a/src/Tests-GemStoneFFI/GsSessionTest.class.st
++++ b/src/Tests-GemStoneFFI/GsSessionTest.class.st
+@@ -1,21 +1,30 @@
++"
++Cuis: the tests of PharoGemStoneFFI. Adapted: the user and password come from the test configuration
++(GemStoneFFITestCase class comment; Pharo: the literals DataCurator/swordfish); ByteString is String; the
++sessions do not keep their gem logs (#newLoggedInSession) and #testKeepGemLog puts removeGemLogOnExit back, so
++the tests leave no files on the stone's host; #testForkAndDetach has no time limit (Cuis' TestCase has no
++timeLimit:); #testLoginWithSpaces no longer assigns the class variable host.
++"
+ Class {
+ 	#name : 'GsSessionTest',
+ 	#superclass : 'GemStoneFFITestCase',
+ 	#category : 'Tests-GemStoneFFI',
+-	#package : 'GemStoneFFI-Tests'
++	#package : 'Tests-GemStoneFFI'
+ }
+ 
+ { #category : 'instance creation' }
+ GsSessionTest class >> newLoggedInSession [
+ 
+-^ self newSession loginWithGsUser: 'DataCurator' password: 'swordfish' ; keepGemLog ; yourself 
++"Cuis: user and password from the configuration; no keepGemLog (nothing left on the stone's host)."
++^ self newSession loginWithGsUser: self userName password: self password ; yourself 
+ 
+ ]
+ 
+ { #category : 'instance creation' }
+ GsSessionTest class >> newSession [
+ 
+-^ GsSession newForGsVersion: self gsVersion threadSafe: true stone: self stone host: self host netldi: self netldi
++"Cuis: made safe before its login when GemStoneFFITestCase safe (#applySafety:)."
++^ self applySafety: (GsSession newForGsVersion: self gsVersion threadSafe: true stone: self stone host: self host netldi: self netldi)
+ ]
+ 
+ { #category : 'tests' }
+@@ -71,7 +80,7 @@ self assert: r2 equals: 30 .
+ { #category : 'tests' }
+ GsSessionTest >> testForkAndDetach [
+ |ses1  ses2  |
+-self timeLimit: 1 minute. "this test takes awhile"
++"Cuis: no timeLimit: in Cuis' TestCase. self timeLimit: 1 minute." "this test takes awhile"
+ ses1 := self class newLoggedInSession .
+ ses2 := self class newLoggedInSession .
+ [ self doTestForkAndDetachWith: ses1 and: ses2 ] 
+@@ -85,7 +94,8 @@ GsSessionTest >> testGemLogFileContents [
+ 
+ | s |
+ s := self class newLoggedInSession.
+-[ | tmp | self assert: (tmp := s gemLogFileNameContents) class identicalTo: ByteString ] 
++"Cuis: String (Pharo: ByteString)."
++[ | tmp | self assert: (tmp := s gemLogFileNameContents) class identicalTo: String ] 
+ 	ensure:[ s logoutNbNoError ].
+ ^ self
+ 
+@@ -96,7 +106,8 @@ GsSessionTest >> testGemLogFileName [
+ 
+ | s |
+ s := self class newLoggedInSession.
+-[ | tmp | self assert: (tmp := s gemLogFileName) class identicalTo: ByteString ] 
++"Cuis: String (Pharo: ByteString)."
++[ | tmp | self assert: (tmp := s gemLogFileName) class identicalTo: String ] 
+ 	ensure:[ s logoutNbNoError ].
+ ^ self
+ 
+@@ -126,7 +137,7 @@ s := self class newLoggedInSession.
+ GsSessionTest >> testGetNbCallStatus [
+ |s r|
+ s := self class newSession .
+-self assert: (s loginWithGsUser: 'DataCurator' password: 'swordfish');
++self assert: (s loginWithGsUser: self class userName password: self class password);
+ 		assert: s isLoggedIn.
+ [ |delay res|
+ 	delay := Delay forMilliseconds: 100.
+@@ -144,7 +155,7 @@ GsSessionTest >> testHelloWorld [
+ |s r|
+ s := self class newSession .
+ self assert: s class identicalTo: GsSession.
+-self assert: (s loginWithGsUser: 'DataCurator' password: 'swordfish').
++self assert: (s loginWithGsUser: self class userName password: self class password).
+ [ r := s executeStringAndFetchResultString: '''Hello, World!''' ] ensure:[ s logout ].
+ self assert: r equals: 'Hello, World!'.
+ ^self
+@@ -155,7 +166,7 @@ GsSessionTest >> testHelloWorldNb [
+ |s r|
+ s := self class newSession .
+ self assert: s class identicalTo: GsSession.
+-self assert: (s loginWithGsUser: 'DataCurator' password: 'swordfish').
++self assert: (s loginWithGsUser: self class userName password: self class password).
+ [ self assert: (s executeStringNb: '''Hello, World!''').
+   r := s blockAndFetchNbResult. ] ensure:[ s logout ].
+ self assert: r equals: 'Hello, World!'.
+@@ -167,7 +178,8 @@ GsSessionTest >> testKeepGemLog [
+ 
+ | s |
+ s := self class newLoggedInSession.
+-[ | tmp| self assert: (tmp := s keepGemLog) ] ensure:[ s logoutNbNoError ].
++"Cuis: removeGemLogOnExit is put back to true, so the test leaves no gem log on the stone's host."
++[ | tmp| self assert: (tmp := s keepGemLog). s executeString: 'System removeGemLogOnExit: true. true' ] ensure:[ s logoutNbNoError ].
+ ^ self
+ 
+ ]
+@@ -178,7 +190,7 @@ GsSessionTest >> testLogin [
+ |sess|
+ sess := self class newSession .
+ self 
+-	assert: (sess loginWithGsUser: 'DataCurator' password: 'swordfish') ;
++	assert: (sess loginWithGsUser: self class userName password: self class password) ;
+ 	assert: sess isLoggedIn ;
+ 	assert: sess logout .
+ ^self
+@@ -238,7 +250,7 @@ sess := self class newSession .
+ fullVerFromGci := sess gciVersionString .
+ verFromTestInit := self class gsVersion .
+ self 
+-	assert: (fullVerFromGci isKindOf: ByteString) ;
++	assert: (fullVerFromGci isKindOf: String) ; "Cuis: String (Pharo: ByteString)"
+ 	assert: (sess isKindOf: GsSession).
+ verFromGci := (ReadStream on: fullVerFromGci) upTo: Character space .
+ self assert: verFromGci equals: verFromTestInit .
+-- 
+2.53.0.windows.1
+

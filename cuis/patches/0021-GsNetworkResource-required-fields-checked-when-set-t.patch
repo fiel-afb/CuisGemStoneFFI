@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:22 -0300
+Subject: [PATCH 21/33] GsNetworkResource: required fields checked when set;
+ trim with withBlanksTrimmed
+
+host:, name: and netldi: refuse nil or empty at once (PharoGemStoneFFI: at login; nil asString would be
+'nil'). trimBoth: uses withBlanksTrimmed (Pharo: trimBoth); every field is trimmed (issue #5 of
+PharoGemStoneFFI).
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/GemStoneFFI/GsNetworkResource.class.st | 26 +++++++++++++++++-----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/src/GemStoneFFI/GsNetworkResource.class.st b/src/GemStoneFFI/GsNetworkResource.class.st
+index 88e508f..c728ff4 100755
+--- a/src/GemStoneFFI/GsNetworkResource.class.st
++++ b/src/GemStoneFFI/GsNetworkResource.class.st
+@@ -114,7 +114,8 @@ GsNetworkResource >> host [
+ 
+ { #category : 'accessing' }
+ GsNetworkResource >> host: anObject [
+-	host := self trimBoth: anObject
++	"Cuis: nil or empty is refused here, not at login."
++	host := self trimRequired: anObject named: 'host'
+ ]
+ 
+ { #category : 'accessing' }
+@@ -134,7 +135,8 @@ GsNetworkResource >> name [
+ 
+ { #category : 'accessing' }
+ GsNetworkResource >> name: anObject [
+-	name := self trimBoth: anObject
++	"Cuis: nil or empty is refused here, not at login."
++	name := self trimRequired: anObject named: 'name'
+ ]
+ 
+ { #category : 'accessing' }
+@@ -144,12 +146,26 @@ GsNetworkResource >> netldi [
+ 
+ { #category : 'accessing' }
+ GsNetworkResource >> netldi: anObject [
+-	netldi := self trimBoth: anObject asString
++	"Cuis: nil or empty is refused here, not at login (nil asString would be 'nil')."
++	netldi := self trimRequired: (anObject ifNotNil: [ anObject asString ]) named: 'netldi'
+ ]
+ 
+ { #category : 'trimming' }
+ GsNetworkResource >> trimBoth: anObj [
+ 
+-"Fix issue #5"
+-^ anObj ifNil:[ nil ] ifNotNil:[ anObj trimBoth ]
++"Fix issue #5
++Cuis: withBlanksTrimmed (Pharo: trimBoth)."
++^ anObj ifNil:[ nil ] ifNotNil:[ anObj withBlanksTrimmed ]
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResource >> trimRequired: anObj named: aFieldName [
++
++"Cuis: a required field (host, name, netldi) trimmed, or an error naming it if nil or empty.
++Only what is surely wrong is refused: the NRS syntax itself is the stone's to judge."
++| trimmed |
++trimmed := self trimBoth: anObj.
++(trimmed isNil or: [ trimmed isEmpty ]) ifTrue: [
++	^ self error: 'GsNetworkResource: ' , aFieldName , ' must not be empty' ].
++^ trimmed
+ ]
+-- 
+2.53.0.windows.1
+

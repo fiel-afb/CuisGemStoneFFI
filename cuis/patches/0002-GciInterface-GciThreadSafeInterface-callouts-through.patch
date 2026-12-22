@@ -1,0 +1,392 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:14 -0300
+Subject: [PATCH 02/33] GciInterface, GciThreadSafeInterface: callouts through
+ the Cuis FFI
+
+PharoGemStoneFFI uses Pharo's UFFI (ffiCall: #( ... ) library: self gsLibraryPath). The Cuis FFI
+declares a callout with a <cdecl: ...> pragma, and a callout with no module runs against the library its
+receiver names. So GciInterface is a subclass of ExternalLibrary, and each interface is the library at its
+gsLibraryPath (#initialize, #gsLibraryPath:, #ffiMutex). The selectors of the callouts are those of
+PharoGemStoneFFI; each comment gives the C prototype. Every pointer is void*, so the callers pass
+gsError getHandle. The class comments describe the port.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/GemStoneFFI/GciInterface.class.st         |  29 ++-
+ .../GciThreadSafeInterface.class.st           | 206 ++++++++++--------
+ 2 files changed, 146 insertions(+), 89 deletions(-)
+
+diff --git a/src/GemStoneFFI/GciInterface.class.st b/src/GemStoneFFI/GciInterface.class.st
+index 210e84d..4a4a8a3 100755
+--- a/src/GemStoneFFI/GciInterface.class.st
++++ b/src/GemStoneFFI/GciInterface.class.st
+@@ -1,9 +1,13 @@
+ "
+ Abstract superclass for Gci interfaces. Contains behavior used by both the thread-safe and non-thread-safe subclasses.
++
++Cuis: my superclass is ExternalLibrary (PharoGemStoneFFI: Object). In Cuis a callout method declared with a
++<cdecl:> pragma and no module runs against the library whose name its receiver holds, so each instance
++is the library at its #gsLibraryPath (Pharo: ffiCall: ... library: self gsLibraryPath).
+ "
+ Class {
+ 	#name : 'GciInterface',
+-	#superclass : 'Object',
++	#superclass : 'ExternalLibrary',
+ 	#instVars : [
+ 		'gsVersionString',
+ 		'gsLibraryPath'
+@@ -331,6 +335,12 @@ GciInterface >> convertStringToExternalArgOrNull: byteString memoryTracker: trac
+ ^self class convertStringToExternalArgOrNull: byteString memoryTracker: tracker
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciInterface class >> ffiMutex [
++	"The mutex of every GCI call (#ffiDo:), for GsSessionGuard, which is not a GciInterface."
++	^ FfiMutex
++]
++
+ { #category : 'accessing' }
+ GciInterface >> ffiDo: aBlock [ 
+ 	"Evaluate aBlock within the FFI mutex, ensuring that multiple processes don't simultaneously attempt to make calls with different versions"
+@@ -348,10 +358,14 @@ GciInterface >> gsLibraryPath [
+ 
+ { #category : 'accessing' }
+ GciInterface >> gsLibraryPath: aByteString [
+-"aByteString is expected to be the full path to the gci library and must exist."
+-	(File isFile: aByteString)
+-		ifFalse:[^ FileDoesNotExistException signalWithFile: (File named: aByteString) writeMode: false] .
++"aByteString is expected to be the full path to the gci library and must exist.
++Cuis: FileEntry>>exists (Pharo: File isFile:); the path also becomes the name of the ExternalLibrary (the
++module the callouts run against)."
++	aByteString asFileEntry exists
++		ifFalse:[^ FileDoesNotExistException new signal: 'GemStone library not found: ' , aByteString] .
+ 	gsLibraryPath := aByteString .
++	name := aByteString asUtf8BytesOrByteString.
++	handle := ExternalAddress new.
+ 
+ ]
+ 
+@@ -365,6 +379,13 @@ GciInterface >> gsVersionString: anObject [
+ 	gsVersionString := anObject
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciInterface >> initialize [
++	"Cuis: ExternalLibrary>>initialize takes the module name from the class (#moduleName); here it comes
++	from #gsLibraryPath:, per instance."
++	handle := ExternalAddress new
++]
++
+ { #category : 'accessing' }
+ GciInterface >> isThreadSafe [
+ 	^self class isThreadSafe 
+diff --git a/src/GemStoneFFI/GciThreadSafeInterface.class.st b/src/GemStoneFFI/GciThreadSafeInterface.class.st
+index c20e312..d45dbe6 100755
+--- a/src/GemStoneFFI/GciThreadSafeInterface.class.st
++++ b/src/GemStoneFFI/GciThreadSafeInterface.class.st
+@@ -3,12 +3,75 @@ The class used to call the thread-safe GCI via the Pharo FFI.
+ 
+ Instance Variables:
+ -session (ExternalData) - a reference to the GciSession object in C heap memory. All Gci thread safe calls take the session as an argument.
++
++Cuis: the calls go through the Cuis FFI (<cdecl:> pragmas; see GciInterface and GciTypes). #session is an
++ExternalAddress. Instance variables of the Cuis port (protocol 'cuis extensions'):
++-nonBlocking (Boolean) - false (the default): #executeString: and #executeStringAndFetchResult... call the
++ blocking GCI functions PharoGemStoneFFI calls (GciTsExecute_, GciTsExecuteFetchBytes), and the Cuis VM stops
++ until the gem answers. true: they start the execution with GciTsNbExecute and wait in Smalltalk Delays
++ (#waitForNbResult), so the VM keeps running and #timeout applies; on Unix the login is GciTsNbLogin, within
++ the deadline.
++-probeNetldi (Boolean) - false (the default): the login is the blocking GciTsLogin, as in PharoGemStoneFFI.
++ true: before a blocking GciTsLogin (Windows; Unix without nonBlocking) the NetLDI of the gem NRS is probed over
++ TCP within the deadline (#probeNetldiOf:).
++-timeout (nil or seconds) - deadline of the waits done in Smalltalk: every #waitForNbResult (the result of
++ #executeStringNb:, and every execution when nonBlocking) and the login when nonBlocking or probeNetldi (60 s
++ when nil). nil (the default): no deadline, as in PharoGemStoneFFI. When a call passes it, the gem gets a soft
++ break (GciTsBreak, GemStone error 6003); if it does not answer 5 s later, the session is dropped
++ (GciTsNbLogout).
++ The three are off by default: this class behaves as PharoGemStoneFFI's. An extension package may add one
++ switch that turns them on together (#beSafe).
++-keepErrorContext (Boolean) - false (default): the GsProcess left suspended by an error is discarded
++ (GciTsClearStack) and the error's OOPs released before the GciError is signaled. true: they stay in the gem,
++ and an extension package may keep the suspended process (#suspendProcessOf:, a hook for an
++ extension; without it they just stay, as in PharoGemStoneFFI). The GciError is a value either way.
++-inCall (Boolean) - a non-blocking call is in progress: from #executeStringNb: until its result is fetched
++ (#blockAndFetchNbResultWithMaxSize:) or the session is gone, and around every wait (#call:).
++-properties (IdentityDictionary or nil) - state of packages that extend this class (a Cuis package cannot add
++ instance variables to a class of another package): an extension package keeps its state
++ here. Emptied by #forgetSession, after the extensions were told (#endSuspendedProcesses).
++-sessionGuard (GsSessionGuard or nil) - while logged in, an object that holds only the GciSession handle and the
++ library path and knows only GciTsNbLogout (#guardSession). It is the executor of my finalization: if I am garbage
++ collected while still logged in (the program dropped its GsSession and everything else that reached me without a
++ logout), it logs the session out, so the gem does not stay until the VM quits. A logout removes the registration.
++ While logged in I am also in a weak registry of the class (#loggedInInterfaces), so that GsSession
++ class>>logoutAll reaches a session that only an object of an extension package still holds.
++
++Cuis: #newForGsVersion: checks the client library before answering the interface (#checkClientLibrary): its
++version (GciTsVersion) must be the one asked for, and GemStoneFFI must know the C structures for that version
++(#checkStructLayoutsForVersion:); otherwise GsVersionError, before any session exists. What this proves, and what
++it does not: the library has no sizeof() at run time, so the sizes of its own structures cannot be read. The check
++is (1) the version is in the range whose headers were read (#knownStructSizes) and (2) the layouts computed here
++from #fieldsDesc have the sizes written down from those headers (internal consistency: a fieldsDesc edited by
++mistake is caught). A library whose structures differ from those headers, with a version in the range, is NOT
++detected.
++
++Cuis: with the flags off, each selector of PharoGemStoneFFI makes the GCI calls it makes there. Whatever the
++flags, the waits of the non-blocking protocol (#getNbCallStatusWithMaxDelay:, #blockAndFetchNbResult) are
++Smalltalk Delays around GciTsNbPoll with a 0 timeout, so the Cuis VM keeps running other processes while the gem
++works (Pharo passes the delay to GciTsNbPoll, which blocks the VM); the answers are the same. With nonBlocking,
++GciTsExecuteFetchBytes, which has no non-blocking variant, is replaced by GciTsNbExecute of the source and then
++GciTsExecuteFetchBytes of 'self' in the context of its result (#nbExecuteStringAndFetchResultBytes:...). Login
++with nonBlocking: on Unix, GciTsNbLogin; on Windows (where gcits.hf has no GciTsNbLogin) the blocking GciTsLogin,
++probed first if probeNetldi, which still blocks if that NetLDI accepts the connection and then does not answer.
++GciTsLogout blocks in every case.
+ "
+ Class {
+ 	#name : 'GciThreadSafeInterface',
+ 	#superclass : 'GciInterface',
+ 	#instVars : [
+-		'session'
++		'session',
++		'timeout',
++		'keepErrorContext',
++		'inCall',
++		'properties',
++		'sessionGuard',
++		'nonBlocking',
++		'probeNetldi'
++	],
++	#classVars : [
++		'KnownStructSizes',
++		'LoggedIn'
+ 	],
+ 	#category : 'GemStoneFFI',
+ 	#package : 'GemStoneFFI'
+@@ -154,12 +217,12 @@ GciThreadSafeInterface >> doFetchResultByteObject: oop maxResultSize: maxSize tr
+ 		tracker: tracker.
+ 
+ 	classOop := objInfo objClass.
+-	classOop == self class OOP_CLASS_BYTE_ARRAY ifTrue: [ 
++	classOop == self class OOP_CLASS_BYTE_ARRAY ifTrue: [
+ 		result := resultBuffer asByteArrayOfSize: gciResult.
+ 		^ result ].
+ 
+ 	isSymbol := classOop == self class OOP_CLASS_SYMBOL.
+-	(isSymbol or: [ classOop == self class OOP_CLASS_STRING ]) ifFalse: [ 
++	(isSymbol or: [ classOop == self class OOP_CLASS_STRING ]) ifFalse: [
+ 		| msg |
+ 		msg := 'Expected GemStone object to have class OOP_CLASS_STRING but it has class '
+ 		       , classOop asString.
+@@ -188,7 +251,8 @@ GciThreadSafeInterface >> executeStringAndDetachNb: sourceString [
+ "Starts remote execution of the string sourceString and tells the gem to stop servicing
+ the client and ignore disconnects.
+ Returns true if the execution was started and raises and exception on error.
+-Requires GemStone v3.7.1 or later."
++Requires GemStone v3.7.1 or later.
++Cuis: gsError getHandle (the callouts take void*)."
+ 
+ |tracker srcCstring result gsError|
+ 
+@@ -198,14 +262,14 @@ srcCstring := self convertStringToExternalArgOrNull: sourceString  memoryTracker
+ gsError := tracker add: GciErrSType externalNew .
+ 
+ result := self ffiDo:[ self gciTsNbExecute: session
+-		 sourceString: srcCstring getHandle 
+-		 sourceOop: self class OOP_CLASS_STRING  
++		 sourceString: srcCstring getHandle
++		 sourceOop: self class OOP_CLASS_STRING
+ 		 contextObject: self class oopNil
+ 		 symbolList: self class oopNil
+ 		 flags: self class GCI_PERFORM_DETACH
+ 		 envId: 0
+-		 gsError: gsError ].
+-result ~~ 1 ifTrue:[ ^ GciError newForError: gsError tracker: tracker ].
++		 gsError: gsError getHandle ].
++result ~~ 1 ifTrue:[ ^ GciError newForError: gsError tracker: tracker interface: self ].
+ tracker freeAll.
+ ^ true
+ ]
+@@ -303,116 +367,88 @@ tracker freeAll.
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsExecuteFetchBytes: sess sourceString: sourceString sourceStringSize: sourceStringSize sourceOop: sourceOop contextObject: contextObject symbolList: symbolList resultBuffer: resultBuffer resultBufferSize: resultBufferSize gsError: gsError [
+-
+-^self ffiCall: #( int64 GciTsExecuteFetchBytes(
+-											void * sess, 
+-											const char* sourceString, 
+-											int64 sourceStringSize, 
+-											OopType sourceOop, 
+-											OopType contextObject, 
+-											OopType symbolList,  
+-											char *resultBuffer, 
+-											int64 resultBufferSize,
+-											GciErrSType *gsError)) library: self gsLibraryPath 
++	"int64 GciTsExecuteFetchBytes(void * sess, const char* sourceString, int64 sourceStringSize, OopType sourceOop, OopType contextObject, OopType symbolList, char *resultBuffer, int64 resultBufferSize, GciErrSType *gsError)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:); every pointer is void*, OopType is uint64."
++	<cdecl: int64 'GciTsExecuteFetchBytes' (void* void* int64 uint64 uint64 uint64 void* int64 void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsExecute_: sess sourceString: sourceString sourceStringSize: sourceStringSize sourceOop: sourceOop contextObject: contextObject symbolList: symbolList flags: flags envId: envId gsError: gsError [
+-
+-^self ffiCall: #( int64 GciTsExecute_(
+-											void * sess, 
+-											const char* sourceString, 
+-											int64 sourceStringSize, 
+-											OopType sourceOop, 
+-											OopType contextObject, 
+-											OopType symbolList,  
+-											int flags,
+-											ushort envId,
+-											GciErrSType *gsError)) library: self gsLibraryPath 
++	"OopType GciTsExecute_(void * sess, const char* sourceString, int64 sourceStringSize, OopType sourceOop, OopType contextObject, OopType symbolList, int flags, ushort envId, GciErrSType *gsError)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:). The C prototype above is gcits.hf's: it answers an OopType, so the
++	pragma says uint64 (Pharo declares int64)."
++	<cdecl: uint64 'GciTsExecute_' (void* void* int64 uint64 uint64 uint64 int32 uint16 void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+-GciThreadSafeInterface >> gciTsFetchObjInfo: sess object: objId addToExportSet: aBoolean resultInfo: aGciTsObjInfo resultBuffer: resultBuffer resultBufferSize: resultBufferSize gsError: gsError [ 
+-
+-^self ffiCall: #( int64 GciTsFetchObjInfo(
+-											void *sess, 
+-											OopType objId,
+-											BoolType aBoolean, 
+-											GciTsObjInfo *aGciTsObjInfo,
+-											char * resultBuffer, 
+-											size_t resultBufferSize,  
+-											GciErrSType *gsError)) library: self gsLibraryPath 
++GciThreadSafeInterface >> gciTsFetchObjInfo: sess object: objId addToExportSet: aBoolean resultInfo: aGciTsObjInfo resultBuffer: resultBuffer resultBufferSize: resultBufferSize gsError: gsError [
++	"int64 GciTsFetchObjInfo(void *sess, OopType objId, BoolType aBoolean, GciTsObjInfo *aGciTsObjInfo, char * resultBuffer, size_t resultBufferSize, GciErrSType *gsError)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:)."
++	<cdecl: int64 'GciTsFetchObjInfo' (void* uint64 int32 void* void* uint64 void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsLoginToStone: stnNrs hostUserId: hostUid hostPassword: hostPw hostPwIsEncrypted: hostPwEnc gemNrs: gemNrs gsUserId: gsUid gsPassword: gsPw loginFlags: lFlags haltOnErrorNum: haltNum executedSessInit: aBoolPtr err: gsErrSType [
+-"Low level FFI call to login using the Gci thread-safe library."
+-			
+-^ self ffiCall: #( void * GciTsLogin(const char *stnNrs, 
+-												const char *hostUid, 
+-												const char *hostPw, 
+-												int32 hostPwEnc, 
+-												const char *gemNrs, 
+-												const char *gsUid, 
+-												const char *gsPw, 
+-												uint32 lFlags, 
+-												int32 haltNum, 
+-												int32  *aBoolPtr, 
+-												GciErrSType *gsErrSType) ) 
+-			library: self gsLibraryPath 
++	"Low level FFI call to login using the Gci thread-safe library.
++	void * GciTsLogin(const char *stnNrs, const char *hostUid, const char *hostPw, int32 hostPwEnc, const char *gemNrs, const char *gsUid, const char *gsPw, uint32 lFlags, int32 haltNum, int32 *aBoolPtr, GciErrSType *gsErrSType)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:). BLOCKING."
++	<cdecl: void* 'GciTsLogin' (void* void* void* int32 void* void* void* uint32 int32 void* void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsLogout: sess gsError: gsError [
+-"Low level FFI call to logout using the Gci thread-safe library."
+-			
+-^ self ffiCall: #( BoolType GciTsLogout(void *sess, GciErrSType *gsError) ) library: self gsLibraryPath 
++	"Low level FFI call to logout using the Gci thread-safe library.
++	BoolType GciTsLogout(void *sess, GciErrSType *gsError)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:)."
++	<cdecl: int32 'GciTsLogout' (void* void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsNbExecute: sess sourceString: sourceString sourceOop: sourceOop contextObject: contextObject symbolList: symbolList flags: flags envId: envId gsError: gsError [
+-
+-^self ffiCall: #( BoolType GciTsNbExecute(
+-											void * sess, 
+-											const char* sourceString, 
+-											OopType sourceOop, 
+-											OopType contextObject, 
+-											OopType symbolList,  
+-											int flags,
+-											uint16 envId,
+-											GciErrSType *gsError)) library: self gsLibraryPath 
++	"BoolType GciTsNbExecute(void * sess, const char* sourceString, OopType sourceOop, OopType contextObject, OopType symbolList, int flags, uint16 envId, GciErrSType *gsError)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:)."
++	<cdecl: int32 'GciTsNbExecute' (void* void* uint64 uint64 uint64 int32 uint16 void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsNbLogout: sess gsError: gsError [
+-"Non-blocking low level FFI call to logout using the Gci thread-safe library.
+-Does not wait for a response from the gem."
+-			
+-^ self ffiCall: #( BoolType GciTsNbLogout(void *sess, GciErrSType *gsError) ) library: self gsLibraryPath 
++	"Non-blocking low level FFI call to logout using the Gci thread-safe library.
++	Does not wait for a response from the gem.
++	BoolType GciTsNbLogout(void *sess, GciErrSType *gsError)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:)."
++	<cdecl: int32 'GciTsNbLogout' (void* void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsNbPoll: sess timeoutMs: timeoutMs gsError: gsError [
+-
+-^self ffiCall: #( int GciTsNbPoll(
+-											void * sess, 
+-											int timeoutMs,
+-											GciErrSType *gsError)) library: self gsLibraryPath 
++	"int GciTsNbPoll(void * sess, int timeoutMs, GciErrSType *gsError)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:)."
++	<cdecl: int32 'GciTsNbPoll' (void* int32 void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsNbResult: sess gsError: gsError [
+-
+-^self ffiCall: #( OopType GciTsNbResult(
+-											void * sess, 
+-											GciErrSType *gsError)) library: self gsLibraryPath 
++	"OopType GciTsNbResult(void * sess, GciErrSType *gsError)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:)."
++	<cdecl: uint64 'GciTsNbResult' (void* void*)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsVersion: buffer bufferSize: bufSize [
+-"Low level FFI call to logout using the Gci thread-safe library."
+-			
+-^ self ffiCall: #( uint32 GciTsVersion(char *buffer, size_t bufSize) ) library: self gsLibraryPath 
++	"Low level FFI call to logout using the Gci thread-safe library.
++	uint32 GciTsVersion(char *buffer, size_t bufSize)
++	Cuis: <cdecl:> pragma (Pharo: ffiCall:)."
++	<cdecl: uint32 'GciTsVersion' (void* uint64)>
++	^ self externalCallFailed
+ ]
+ 
+ { #category : 'version strings' }
+@@ -423,14 +459,14 @@ GciThreadSafeInterface >> gciVersionString [
+ bufSize := 128.
+ tracker := GsMemoryTracker new.
+ resultBuffer := tracker add: (GsExternalByteString newWithNull: bufSize).
+- 
++
+ "Result is the GciProduct type, which is always 3 (not interesting)."
+ self ffiDo:[ self gciTsVersion: resultBuffer getHandle bufferSize: bufSize ].
+ "Save result string so we can free the buffer on the C heap"
+ result := resultBuffer asByteString .
+ tracker freeAll.
+ ^ result
+-									
++
+ 
+ ]
+ 
+-- 
+2.53.0.windows.1
+

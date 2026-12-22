@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:19 -0300
+Subject: [PATCH 17/33] GciThreadSafeInterface: a non-blocking call is marked
+ from start to end
+
+executeStringNb: marks the call in progress (inCall) until blockAndFetchNbResult fetches its result (or
+the session is gone), and every wait is wrapped in #call:, so that no background process makes a GCI call
+on the session meanwhile. GciTsCallInProgress does not tell: it answers 0 while a non-blocking call is in
+progress. getNbCallStatusWithMaxDelay: polls with 0 and waits in Smalltalk Delays, so other Cuis processes
+keep running (Pharo passes the delay to GciTsNbPoll, which blocks the VM). A result that was only read is
+released in the gem (#releaseNbResult:).
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ .../GciThreadSafeInterface.class.st           | 87 ++++++++++++++++---
+ 1 file changed, 73 insertions(+), 14 deletions(-)
+
+diff --git a/src/GemStoneFFI/GciThreadSafeInterface.class.st b/src/GemStoneFFI/GciThreadSafeInterface.class.st
+index 5bdbfb1..79992b2 100755
+--- a/src/GemStoneFFI/GciThreadSafeInterface.class.st
++++ b/src/GemStoneFFI/GciThreadSafeInterface.class.st
+@@ -198,16 +198,20 @@ Raises an exception if an error occurs or if the result is larger than maxSize b
+ (use the blockAndFetchNbResultWithMaxSize: method in that case).
+ Otherwise returns the result object execution which must be true, false, nil, a SmallInteger
+ a ByteArray, aString or a Symbol.
+-To check the nonblocking call status without blocking use the method: getNbCallStatusWithMaxDelay: 0"
++To check the nonblocking call status without blocking use the method: getNbCallStatusWithMaxDelay: 0
++Cuis: waits first with #waitForNbResult (Delays and #timeout); then GciTsNbResult no longer blocks."
+ 
+ |tracker  result  gsError localResult |
+ self assertLoggedIn .
++self waitForNbResult.
+ tracker := GsMemoryTracker new.
+ gsError := GciErrSType externalNew .
+ tracker add: gsError.
+-result := self gciTsNbResult: session gsError: gsError.
+-result == self class oopIllegal 
+-	ifTrue:[ ^ GciError newForError: gsError tracker: tracker ].
++result := self ffiDo: [ self gciTsNbResult: session gsError: gsError getHandle ].
++"Cuis: the call started by #executeStringNb: is over."
++inCall := false.
++result == self class oopIllegal
++	ifTrue:[ ^ GciError newForError: gsError tracker: tracker interface: self ].
+ tracker freeAll. "No error, so done with this."
+ gsError := nil. "Get freed C memory off the stack"
+ result == self class oopNil ifTrue:[ ^ nil ].
+@@ -217,6 +221,18 @@ localResult := self class asLocalObject: result.
+ 	ifFalse:[ localResult ]. "nil, Boolean or Integer take this path"
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> call: aBlock [
++	"Mark a non-blocking call in progress around aBlock, so that a background process (of an extension
++	package, say) does not make a second GCI call on the
++	session meanwhile. The mark is put back as it was: a call started by #executeStringNb: stays marked until its
++	result is fetched."
++	| saved |
++	saved := inCall == true.
++	inCall := true.
++	^ aBlock ensure: [ inCall := saved ]
++]
++
+ { #category : 'error handling' }
+ GciThreadSafeInterface >> checkGciResult: gciResult gsError: gsError tracker: tracker [
+ 
+@@ -412,6 +428,15 @@ maxSize."
+ 	^ result
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> releaseNbResult: oop [
++	"Release in the gem the result of a non-blocking execution that was only read, unless it is a special OOP
++	(nil, a Boolean, a SmallInteger...: never in the export set) or the program holds it (#unheldOopsAmong:).
++	A failed release does not hide the answer: the OOP then stays in the export set until the logout."
++	(oop bitAnd: 6) = 0 ifFalse: [ ^ self ]. "an immediate value (tag bits)"
++	[ self releaseOopsInGem: (self unheldOopsAmong: { oop }) ] on: Error do: [ :e | e return: nil ]
++]
++
+ { #category : 'remote execution' }
+ GciThreadSafeInterface >> executeStringAndFetchResultString: sourceString [ 
+ 
+@@ -432,7 +457,10 @@ GciThreadSafeInterface >> executeStringAndFetchResultString: sourceString maxRes
+ GciThreadSafeInterface >> executeStringNb: sourceString [
+ 
+ "Starts remote execution of the string sourceString.
+-Returns true if the execution was started and raises and exception on error."
++Returns true if the execution was started and raises and exception on error.
++Cuis: gsError getHandle (the callouts take void*). Once started, the call is marked in progress (inCall) until
++its result is fetched (#blockAndFetchNbResultWithMaxSize:) or the session is gone, so that no background process
++(of an extension package, say) makes a GCI call on the session meanwhile."
+ |tracker srcCstring result gsError|
+ 
+ self assertLoggedIn .
+@@ -441,14 +469,15 @@ srcCstring := self convertStringToExternalArgOrNull: sourceString  memoryTracker
+ gsError := tracker add: GciErrSType externalNew .
+ 
+ result := self ffiDo:[ self gciTsNbExecute: session
+-		 sourceString: srcCstring getHandle 
+-		 sourceOop: self class OOP_CLASS_STRING  
++		 sourceString: srcCstring getHandle
++		 sourceOop: self class OOP_CLASS_STRING
+ 		 contextObject: self class oopNil
+ 		 symbolList: self class oopNil
+ 		 flags: 0
+ 		 envId: 0
+-		 gsError: gsError ].
+-result ~~ 1 ifTrue:[ ^ GciError newForError: gsError tracker: tracker ].
++		 gsError: gsError getHandle ].
++result ~~ 1 ifTrue:[ ^ GciError newForError: gsError tracker: tracker interface: self ].
++inCall := true.
+ tracker freeAll.
+ ^ true
+ ]
+@@ -583,14 +612,20 @@ GciThreadSafeInterface >> gciVersionStringShort [
+ { #category : 'remote execution (nonblocking)' }
+ GciThreadSafeInterface >> getNbCallStatusWithMaxDelay: delayMs [
+ 
+-"Check for completion of a nonblocking call. Block for delayMs to wait for the call to complete. If delayMs is -1, block forever until the call completes. Answer true if the nonblocking call completed or false if it has not. Otherwise raise an exception inindicating the session has been terminated."
++"Check for completion of a nonblocking call. Block for delayMs to wait for the call to complete. If delayMs is -1, block forever until the call completes. Answer true if the nonblocking call completed or false if it has not. Otherwise raise an exception inindicating the session has been terminated.
++Cuis: GciTsNbPoll is called with 0 (do not block) and the waiting is done in Smalltalk Delays of 1 to 20 ms,
++so other Cuis processes keep running; Pharo passes delayMs to GciTsNbPoll, which blocks the VM."
+ 
+-|tracker  result  gsError|
++|tracker  result  gsError t0 wait|
+ tracker := GsMemoryTracker new.
+ gsError := tracker add: GciErrSType externalNew .
+-result := self ffiDo:[ self gciTsNbPoll: session timeoutMs: delayMs gsError: gsError ].
+-result == -1 
+-	ifTrue:[ ^ GciError newForError: gsError tracker: tracker ].
++t0 := Time localMillisecondClock.
++wait := 1.
++[ result := self ffiDo:[ self gciTsNbPoll: session timeoutMs: 0 gsError: gsError getHandle ].
++  result == 0 and: [ delayMs < 0 or: [ Time localMillisecondClock - t0 < delayMs ] ] ]
++	whileTrue: [ (Delay forMilliseconds: wait) wait. wait := wait * 2 min: 20 ].
++result == -1
++	ifTrue:[ ^ GciError newForError: gsError tracker: tracker interface: self ].
+ tracker freeAll.
+ gsError := nil. "Get freed C memory off the stack"
+ result == 1 ifTrue:[ ^ true ].
+@@ -599,6 +634,14 @@ result == 0 ifTrue:[ ^ false ].
+ ^ self error: ('Unexpected result from gciTsNbPoll call: ', result asString)
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> isInCall [
++	"Is a non-blocking call in progress on the session (inCall: from #executeStringNb: to its result, and around
++	every wait, #call:)? GciTsCallInProgress does not tell: measured with 3.7.6, it answers 0 while a call started by
++	GciTsNbExecute is in progress."
++	^ inCall == true
++]
++
+ { #category : 'testing' }
+ GciThreadSafeInterface >> isLoggedIn [
+ ^ session ~~ nil
+@@ -778,3 +821,19 @@ GciThreadSafeInterface >> startWaitForResultThread [
+ ] fork .
+ ^ true
+ ]
++
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> waitForNbResult [
++	"Wait (in Delays) until the non-blocking call in progress has its result. With #timeout: when it passes, a soft
++	break (the call then answers GemStone error 6003, which the caller signals as a GciError); if the gem does not
++	answer within 5 more seconds, the session is dropped (GciTsNbLogout) and a GciError signaled."
++	^ self call: [
++		timeout isNil
++			ifTrue: [ self getNbCallStatusWithMaxDelay: -1 ]
++			ifFalse: [
++				(self getNbCallStatusWithMaxDelay: timeout * 1000) ifFalse: [
++					self softBreak.
++					(self getNbCallStatusWithMaxDelay: 5000) ifFalse: [
++						self logoutNbNoError.
++						GciError signalClientError: 'no answer within ' , timeout printString , ' s, nor 5 s after a soft break: session dropped (GciTsNbLogout)' interface: self ] ] ] ]
++]
+-- 
+2.53.0.windows.1
+
