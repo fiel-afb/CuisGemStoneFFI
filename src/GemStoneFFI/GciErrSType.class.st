@@ -96,6 +96,24 @@ GciErrSType class >> offsetOf: aName [
 	^ (self layout offsetOf: aName) + 1
 ]
 
+{ #category : 'cuis extensions' }
+GciErrSType class >> stringFromBytes: aByteArray [
+	"Cuis: the text of message or reason. GemStone writes UTF-8; a text cut at 1024 bytes in the middle of a
+	character loses the incomplete character; bytes that are not UTF-8 become one character each."
+	| bytes n |
+	bytes := aByteArray.
+	n := bytes size.
+	"drop an incomplete UTF-8 sequence at the end"
+	[ n > 0 and: [ ((bytes at: n) bitAnd: 16rC0) = 16r80 ] ] whileTrue: [ n := n - 1 ].
+	(n > 0 and: [ (bytes at: n) >= 16rC0 ]) ifTrue: [ | lead need |
+		lead := bytes at: n.
+		need := lead >= 16rF0 ifTrue: [ 4 ] ifFalse: [ lead >= 16rE0 ifTrue: [ 3 ] ifFalse: [ 2 ] ].
+		bytes size - n + 1 < need ifTrue: [ bytes := bytes copyFrom: 1 to: n - 1 ] ].
+	^ [ | s | s := UnicodeString fromUtf8Bytes: bytes. s size. s ]
+		on: Error
+		do: [ :e | e return: (String withAll: (bytes collect: [ :b | Character codePoint: b ])) ]
+]
+
 { #category : 'accessing structure variables' }
 GciErrSType >> argCount [
 	"This method was automatically generated"
