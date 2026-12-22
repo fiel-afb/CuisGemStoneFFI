@@ -1,7 +1,7 @@
 Class {
 	#name : 'GciInterfaceTest',
 	#superclass : 'GemStoneFFITestCase',
-	#category : 'GemStoneFFI-Tests',
+	#category : 'Tests-GemStoneFFI',
 	#package : 'GemStoneFFI-Tests'
 }
 

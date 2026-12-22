@@ -7,7 +7,7 @@ Class {
 		'netldi',
 		'stone'
 	],
-	#category : 'GemStoneFFI-Tests',
+	#category : 'Tests-GemStoneFFI',
 	#package : 'GemStoneFFI-Tests'
 }
 
