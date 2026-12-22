@@ -204,19 +204,20 @@ GsSessionTest >> testLoginWithSpaces [
 
 | stn hst nldi sess |
 stn := '  ', self class stone, '  '.
-host := 
+"Fix (not in PharoGemStoneFFI): the class variable host is no longer assigned here."
 hst := '  ', self class host, '  '.
 nldi := ' ', self class netldi, ' '.
 
-sess := GsSession 
+"Cuis: made safe before its login when GemStoneFFITestCase safe (#applySafety:)."
+sess := self class applySafety: (GsSession 
 	newForGsVersion: self class gsVersion 
 	threadSafe: true 
 	stone: stn
 	host: hst
-	netldi: nldi.
+	netldi: nldi).
 [ self
 	assert: sess class identicalTo: GsSession ;
-	assert: (sess loginWithGsUser: 'DataCurator' password: 'swordfish') 
+	assert: (sess loginWithGsUser: self class userName password: self class password) 
 ] ensure:[ sess ifNotNil:[ sess logoutNbNoError ] ].
 	
 ^ self
