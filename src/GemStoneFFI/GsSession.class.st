@@ -266,8 +266,9 @@ Third digit is the patch level."
 GsSession class >> newForGsVersion: aGsVersion threadSafe: aBoolean [
 
 |gci|
+"Fix (not in PharoGemStoneFFI): answer the new session (the ^ was missing)."
 gci := aBoolean ifTrue: [ GciThreadSafeInterface newForGsVersion: aGsVersion  ] ifFalse:[ GciLegacyInterface newForGsVersion: aGsVersion ].
-self new gciInterface: gci.
+^ self new gciInterface: gci.
 
 
 ]
