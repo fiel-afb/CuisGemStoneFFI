@@ -319,6 +319,20 @@ GsSession >> clientVersionStringShort [
 ^ self gciInterface gciVersionStringShort
 ]
 
+{ #category : 'cuis extensions' }
+GsSession >> keepErrorContext [
+	"Does the session keep the GsProcess an error leaves suspended (GciThreadSafeInterface>>keepErrorContext)?"
+	^ self gciInterface keepErrorContext
+]
+
+{ #category : 'cuis extensions' }
+GsSession >> keepErrorContext: aBoolean [
+	"false (default): the GsProcess an error leaves suspended is discarded before the GciError is signaled. true: it
+	stays in the gem, for an extension package to keep (anError suspension). Delegated
+	to the GciThreadSafeInterface."
+	self gciInterface keepErrorContext: aBoolean
+]
+
 { #category : 'reflective operations' }
 GsSession >> doesNotUnderstand: aMessage [
 	^ self gciInterface
