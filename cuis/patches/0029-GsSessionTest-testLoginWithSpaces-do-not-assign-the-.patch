@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:25 -0300
+Subject: [PATCH 29/33] GsSessionTest>>testLoginWithSpaces: do not assign the
+ class variable
+
+Fix (not in PharoGemStoneFFI): the test assigned the class variable host by mistake.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/Tests-GemStoneFFI/GsSessionTest.class.st | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/src/Tests-GemStoneFFI/GsSessionTest.class.st b/src/Tests-GemStoneFFI/GsSessionTest.class.st
+index 80348ce..affaceb 100755
+--- a/src/Tests-GemStoneFFI/GsSessionTest.class.st
++++ b/src/Tests-GemStoneFFI/GsSessionTest.class.st
+@@ -204,19 +204,20 @@ GsSessionTest >> testLoginWithSpaces [
+ 
+ | stn hst nldi sess |
+ stn := '  ', self class stone, '  '.
+-host := 
++"Fix (not in PharoGemStoneFFI): the class variable host is no longer assigned here."
+ hst := '  ', self class host, '  '.
+ nldi := ' ', self class netldi, ' '.
+ 
+-sess := GsSession 
++"Cuis: made safe before its login when GemStoneFFITestCase safe (#applySafety:)."
++sess := self class applySafety: (GsSession 
+ 	newForGsVersion: self class gsVersion 
+ 	threadSafe: true 
+ 	stone: stn
+ 	host: hst
+-	netldi: nldi.
++	netldi: nldi).
+ [ self
+ 	assert: sess class identicalTo: GsSession ;
+-	assert: (sess loginWithGsUser: 'DataCurator' password: 'swordfish') 
++	assert: (sess loginWithGsUser: self class userName password: self class password) 
+ ] ensure:[ sess ifNotNil:[ sess logoutNbNoError ] ].
+ 	
+ ^ self
+-- 
+2.53.0.windows.1
+

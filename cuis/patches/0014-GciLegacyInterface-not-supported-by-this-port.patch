@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:17 -0300
+Subject: [PATCH 14/33] GciLegacyInterface: not supported by this port
+
+PharoGemStoneFFI: 'Not yet implemented'. The Cuis port says so in the class comment and
+newForGsVersion: fails at once, in those words, instead of answering an instance with no callouts.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/GemStoneFFI/GciLegacyInterface.class.st | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/src/GemStoneFFI/GciLegacyInterface.class.st b/src/GemStoneFFI/GciLegacyInterface.class.st
+index 3ee71c8..15551b4 100755
+--- a/src/GemStoneFFI/GciLegacyInterface.class.st
++++ b/src/GemStoneFFI/GciLegacyInterface.class.st
+@@ -1,6 +1,8 @@
+ "
+ The class used to call the legacy non-thread-safe GCI via the Pharo FFI.
+-Not yet implemented, contact Norm Green if you need it to work.
++Not supported by this port; use the thread-safe interface (GciThreadSafeInterface).
++
++Cuis: ported as it is in PharoGemStoneFFI (the library name and #isThreadSafe; no callouts). Untested.
+ "
+ Class {
+ 	#name : 'GciLegacyInterface',
+@@ -21,3 +23,10 @@ GciLegacyInterface class >> fileNameStem [
+ GciLegacyInterface class >> isThreadSafe [
+ 	^ false
+ ]
++
++{ #category : 'cuis extensions' }
++GciLegacyInterface class >> newForGsVersion: gsVersionString [
++	"Cuis: fails now, in the words of the class comment, instead of answering an instance with no callouts
++	that fails only at login with doesNotUnderstand:."
++	^ self error: 'GciLegacyInterface (libgcirpc) is not supported by this port; use the thread-safe interface.'
++]
+-- 
+2.53.0.windows.1
+

@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:16 -0300
+Subject: [PATCH 09/33] GciInterface class>>resetFfiMethods: re-binding by
+ nulling the cached addresses
+
+Pharo resets its callouts when another library version is used. The Cuis port makes the function
+addresses cached in the callouts' ExternalLibraryFunctions null, which has the same effect.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/GemStoneFFI/GciInterface.class.st | 21 +++++++++++----------
+ 1 file changed, 11 insertions(+), 10 deletions(-)
+
+diff --git a/src/GemStoneFFI/GciInterface.class.st b/src/GemStoneFFI/GciInterface.class.st
+index 6380a37..16c1745 100755
+--- a/src/GemStoneFFI/GciInterface.class.st
++++ b/src/GemStoneFFI/GciInterface.class.st
+@@ -289,16 +289,17 @@ GciInterface class >> oopTrue [
+ 
+ { #category : 'initialize' }
+ GciInterface class >> resetFfiMethods [
+-	"Reset the FFI methods to their non-compiled form to force them to be reinitialised with the current library version"
+-
+-	Stdio stdout << 'GciInterface: resetFfiMethods'; lf.
+-	Transcript crShow: 'GciInterface: resetFfiMethods' .
+-	self package classes do: [ :cls |
+-		cls methods do: [ :cm |
+-			(cm hasProperty: #ffiNonCompiledMethod) ifTrue:
+-				[ cm methodClass methodDict
+-					at: cm selector
+-					put: (cm propertyAt: #ffiNonCompiledMethod) ] ] ].
++	"Reset the FFI methods to their non-compiled form to force them to be reinitialised with the current library version.
++	Cuis: a callout method keeps the address of its C function in its ExternalLibraryFunction (the first literal)
++	once called; making that address null makes the next call look the function up again, in the library of
++	its receiver. Pharo puts the uncompiled ffiCall: methods back. Pharo also writes to Stdio, which Cuis has not."
++
++	Transcript newLine; show: 'GciInterface: resetFfiMethods' .
++	GciInterface withAllSubclassesDo: [ :cls |
++		cls methodsDo: [ :cm | | lit |
++			cm numLiterals > 0 ifTrue: [
++				lit := cm literalAt: 1.
++				((lit isKindOf: ExternalFunction) and: [ lit getHandle notNil ]) ifTrue: [ lit getHandle beNull ] ] ] ].
+ 
+ ]
+ 
+-- 
+2.53.0.windows.1
+

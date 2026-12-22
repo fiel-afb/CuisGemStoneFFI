@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:15 -0300
+Subject: [PATCH 07/33] GciErrSType class>>stringFromBytes: error texts decoded
+ as UTF-8
+
+GemStone writes UTF-8 into message and reason. A text cut at 1024 bytes in the middle of a character
+loses that character instead of ending in a stray byte.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/GemStoneFFI/GciErrSType.class.st | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/src/GemStoneFFI/GciErrSType.class.st b/src/GemStoneFFI/GciErrSType.class.st
+index 9211330..829f88c 100755
+--- a/src/GemStoneFFI/GciErrSType.class.st
++++ b/src/GemStoneFFI/GciErrSType.class.st
+@@ -96,6 +96,24 @@ GciErrSType class >> offsetOf: aName [
+ 	^ (self layout offsetOf: aName) + 1
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciErrSType class >> stringFromBytes: aByteArray [
++	"Cuis: the text of message or reason. GemStone writes UTF-8; a text cut at 1024 bytes in the middle of a
++	character loses the incomplete character; bytes that are not UTF-8 become one character each."
++	| bytes n |
++	bytes := aByteArray.
++	n := bytes size.
++	"drop an incomplete UTF-8 sequence at the end"
++	[ n > 0 and: [ ((bytes at: n) bitAnd: 16rC0) = 16r80 ] ] whileTrue: [ n := n - 1 ].
++	(n > 0 and: [ (bytes at: n) >= 16rC0 ]) ifTrue: [ | lead need |
++		lead := bytes at: n.
++		need := lead >= 16rF0 ifTrue: [ 4 ] ifFalse: [ lead >= 16rE0 ifTrue: [ 3 ] ifFalse: [ 2 ] ].
++		bytes size - n + 1 < need ifTrue: [ bytes := bytes copyFrom: 1 to: n - 1 ] ].
++	^ [ | s | s := UnicodeString fromUtf8Bytes: bytes. s size. s ]
++		on: Error
++		do: [ :e | e return: (String withAll: (bytes collect: [ :b | Character codePoint: b ])) ]
++]
++
+ { #category : 'accessing structure variables' }
+ GciErrSType >> argCount [
+ 	"This method was automatically generated"
+-- 
+2.53.0.windows.1
+

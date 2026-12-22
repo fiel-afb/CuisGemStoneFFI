@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:23 -0300
+Subject: [PATCH 25/33] GciInterface class>>oopToSmallInt:,
+ SmallInteger>>asGemStoneOop: negative numbers
+
+Fix (not in PharoGemStoneFFI): an OopType is unsigned; both conversions were wrong for negative numbers.
+The OOP of -1 is the uint64 of two's complement, tag bits included.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/GemStoneFFI/GciInterface.class.st     | 9 +++++++--
+ src/GemStoneFFI/SmallInteger.extension.st | 8 ++++++--
+ 2 files changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/src/GemStoneFFI/GciInterface.class.st b/src/GemStoneFFI/GciInterface.class.st
+index 1e5867e..b83515a 100755
+--- a/src/GemStoneFFI/GciInterface.class.st
++++ b/src/GemStoneFFI/GciInterface.class.st
+@@ -302,9 +302,14 @@ GciInterface class >> oopNil [
+ { #category : 'converting' }
+ GciInterface class >> oopToSmallInt: anOopType [
+ 
+-"GciInterface oopToSmallInt: 5330"
++"GciInterface oopToSmallInt: 5330
++Fix (not in PharoGemStoneFFI): an OopType is unsigned, so a negative SmallInteger has its top bit set and
++is made negative before the shift."
++| signed |
+ ^ (self oopIsSmallInt: anOopType)
+- ifTrue:[anOopType bitShift: self OOP_NUM_TAG_BITS negated ]
++ ifTrue:[
++	signed := anOopType >= (1 bitShift: 63) ifTrue: [ anOopType - (1 bitShift: 64) ] ifFalse: [ anOopType ].
++	signed bitShift: self OOP_NUM_TAG_BITS negated ]
+ ifFalse:[ anOopType error: 'receiver is not a GemStone SmallInteger']
+ 
+ ]
+diff --git a/src/GemStoneFFI/SmallInteger.extension.st b/src/GemStoneFFI/SmallInteger.extension.st
+index 4ef4d5a..b402945 100755
+--- a/src/GemStoneFFI/SmallInteger.extension.st
++++ b/src/GemStoneFFI/SmallInteger.extension.st
+@@ -2,6 +2,10 @@ Extension { #name : 'SmallInteger' }
+ 
+ { #category : '*GemStoneFFI' }
+ SmallInteger >> asGemStoneOop [
+-"666 asGemStoneOop"
+-^(self bitShift: GciInterface OOP_NUM_TAG_BITS) bitOr: GciInterface OOP_TAG_SMALLINT 
++"666 asGemStoneOop
++Fix (not in PharoGemStoneFFI): a negative SmallInteger becomes the unsigned 64-bit OopType.
++Cuis: no range check here: a SmallInteger of the 64-bit VM is -2^60..2^60-1, the GemStone SmallInteger
++(61 bits), so every receiver fits; an Integer outside it is a LargeInteger, which does not understand
++this message (GciOopConversionTest>>testOutOfRangeHasNoOop)."
++^((self bitShift: GciInterface OOP_NUM_TAG_BITS) bitOr: GciInterface OOP_TAG_SMALLINT) bitAnd: 16rFFFFFFFFFFFFFFFF
+ ]
+-- 
+2.53.0.windows.1
+

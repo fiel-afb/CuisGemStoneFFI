@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:23 -0300
+Subject: [PATCH 24/33] GsSession class>>newForGsVersion:threadSafe: answer the
+ new session
+
+Fix (not in PharoGemStoneFFI): the ^ was missing, so the method answered the class.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ src/GemStoneFFI/GsSession.class.st | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/GemStoneFFI/GsSession.class.st b/src/GemStoneFFI/GsSession.class.st
+index f865a2e..18bc960 100755
+--- a/src/GemStoneFFI/GsSession.class.st
++++ b/src/GemStoneFFI/GsSession.class.st
+@@ -266,8 +266,9 @@ Third digit is the patch level."
+ GsSession class >> newForGsVersion: aGsVersion threadSafe: aBoolean [
+ 
+ |gci|
++"Fix (not in PharoGemStoneFFI): answer the new session (the ^ was missing)."
+ gci := aBoolean ifTrue: [ GciThreadSafeInterface newForGsVersion: aGsVersion  ] ifFalse:[ GciLegacyInterface newForGsVersion: aGsVersion ].
+-self new gciInterface: gci.
++^ self new gciInterface: gci.
+ 
+ 
+ ]
+-- 
+2.53.0.windows.1
+

@@ -1,0 +1,208 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:26 -0300
+Subject: [PATCH 33/33] GciOopConversionTest, GciLegacyInterfaceTest,
+ GsNetworkResourceTest
+
+Arithmetic of OOPs (negative numbers, the 61-bit range); the legacy interface failing at once; the
+fields and NRS of GsNetworkResource (issue #5 on the five fields). None logs in.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ .../GciLegacyInterfaceTest.class.st           | 27 +++++
+ .../GciOopConversionTest.class.st             | 43 ++++++++
+ .../GsNetworkResourceTest.class.st            | 98 +++++++++++++++++++
+ 3 files changed, 168 insertions(+)
+ create mode 100644 src/Tests-GemStoneFFI/GciLegacyInterfaceTest.class.st
+ create mode 100644 src/Tests-GemStoneFFI/GciOopConversionTest.class.st
+ create mode 100644 src/Tests-GemStoneFFI/GsNetworkResourceTest.class.st
+
+diff --git a/src/Tests-GemStoneFFI/GciLegacyInterfaceTest.class.st b/src/Tests-GemStoneFFI/GciLegacyInterfaceTest.class.st
+new file mode 100644
+index 0000000..c0047bf
+--- /dev/null
++++ b/src/Tests-GemStoneFFI/GciLegacyInterfaceTest.class.st
+@@ -0,0 +1,27 @@
++"
++Cuis: ours, not in PharoGemStoneFFI. GciLegacyInterface has no callouts: a session that asks for it
++(threadSafe: false) fails at once, with the words of its class comment. None logs in.
++"
++Class {
++	#name : 'GciLegacyInterfaceTest',
++	#superclass : 'GemStoneFFITestCase',
++	#category : 'Tests-GemStoneFFI',
++	#package : 'Tests-GemStoneFFI'
++}
++
++{ #category : 'cuis extensions' }
++GciLegacyInterfaceTest >> needsStone [
++	"Cuis: no library is loaded and none of these tests logs in: no stone, so no leak check."
++	^ false
++]
++
++{ #category : 'cuis extensions' }
++GciLegacyInterfaceTest >> testNotThreadSafeFailsAtOnce [
++	| messages |
++	messages := { [ GsSession newForGsVersion: '3.7.6' threadSafe: false ].
++		[ GsSession newForGsVersion: '3.7.6' threadSafe: false stone: 'gs64stone' host: 'host' netldi: '50377' ].
++		[ GciLegacyInterface newForGsVersion: '3.7.6' ] } collect: [ :b |
++			b on: Error do: [ :e | e return: e messageText ] ].
++	messages do: [ :m |
++		self assert: m equals: 'GciLegacyInterface (libgcirpc) is not supported by this port; use the thread-safe interface.' ]
++]
+diff --git a/src/Tests-GemStoneFFI/GciOopConversionTest.class.st b/src/Tests-GemStoneFFI/GciOopConversionTest.class.st
+new file mode 100644
+index 0000000..7ab329f
+--- /dev/null
++++ b/src/Tests-GemStoneFFI/GciOopConversionTest.class.st
+@@ -0,0 +1,43 @@
++"
++Cuis: ours, not in PharoGemStoneFFI. SmallInteger>>asGemStoneOop and GciInterface class>>oopToSmallInt: (both
++fixed for negative SmallIntegers): the round trip at 0, 42, -1 and both ends of the range, the OOP of -1, and
++an Integer outside the range. None logs in.
++"
++Class {
++	#name : 'GciOopConversionTest',
++	#superclass : 'GemStoneFFITestCase',
++	#category : 'Tests-GemStoneFFI',
++	#package : 'Tests-GemStoneFFI'
++}
++
++{ #category : 'cuis extensions' }
++GciOopConversionTest >> needsStone [
++	"Cuis: arithmetic only, none of these tests logs in: no stone, so no leak check."
++	^ false
++]
++
++{ #category : 'cuis extensions' }
++GciOopConversionTest >> testMinusOneIsAnUnsignedOop [
++	"Cuis: the OOP of -1 is the uint64 of two's complement, tag bits included."
++	| oop |
++	oop := -1 asGemStoneOop.
++	self assert: oop >= 0;
++		assert: oop class identicalTo: LargePositiveInteger;
++		assert: oop equals: 16rFFFFFFFFFFFFFFFA;
++		assert: (GciInterface oopIsSmallInt: oop)
++]
++
++{ #category : 'cuis extensions' }
++GciOopConversionTest >> testOutOfRangeHasNoOop [
++	"Cuis: the SmallInteger of the 64-bit VM is the GemStone SmallInteger (61 bits); one past it is a LargeInteger."
++	self assert: SmallInteger maxVal equals: (2 raisedTo: 60) - 1;
++		assert: SmallInteger minVal equals: (2 raisedTo: 60) negated.
++	self should: [ (2 raisedTo: 60) asGemStoneOop ] raise: Error;
++		should: [ ((2 raisedTo: 60) negated - 1) asGemStoneOop ] raise: Error
++]
++
++{ #category : 'cuis extensions' }
++GciOopConversionTest >> testRoundTrip [
++	{ 0. 42. -1. (2 raisedTo: 60) negated. (2 raisedTo: 60) - 1 } do: [ :x |
++		self assert: (GciInterface oopToSmallInt: x asGemStoneOop) equals: x ]
++]
+diff --git a/src/Tests-GemStoneFFI/GsNetworkResourceTest.class.st b/src/Tests-GemStoneFFI/GsNetworkResourceTest.class.st
+new file mode 100644
+index 0000000..5dacc15
+--- /dev/null
++++ b/src/Tests-GemStoneFFI/GsNetworkResourceTest.class.st
+@@ -0,0 +1,98 @@
++"
++Cuis: ours, not in PharoGemStoneFFI. The NRS GsNetworkResource writes (required fields only, with #log:,
++with #dir:, with both), the trim of every field (issue #5), an Integer netldi, the two gem resource names,
++and the required fields refused when nil or empty. None logs in.
++"
++Class {
++	#name : 'GsNetworkResourceTest',
++	#superclass : 'GemStoneFFITestCase',
++	#category : 'Tests-GemStoneFFI',
++	#package : 'Tests-GemStoneFFI'
++}
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> needsStone [
++	"Cuis: strings only, none of these tests logs in: no stone, so no leak check."
++	^ false
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testDebugGemName [
++	self assert: (GsNetworkResource newDebugGemOnHost: 'host' netldi: '50377') name equals: 'gemnetdebug'
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testDefaultGemName [
++	self assert: (GsNetworkResource newDefaultGemOnHost: 'host' netldi: '50377') name equals: 'gemnetobject'
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testEmptyHostFails [
++	self should: [ GsNetworkResource newForStoneNamed: 'gs64stone' host: nil netldi: '50377' ] raise: Error;
++		should: [ GsNetworkResource newForStoneNamed: 'gs64stone' host: '' netldi: '50377' ] raise: Error;
++		should: [ GsNetworkResource newForStoneNamed: 'gs64stone' host: '   ' netldi: '50377' ] raise: Error
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testEmptyNameFails [
++	self should: [ GsNetworkResource newForStoneNamed: nil host: 'host' netldi: '50377' ] raise: Error;
++		should: [ GsNetworkResource newForStoneNamed: '' host: 'host' netldi: '50377' ] raise: Error;
++		should: [ GsNetworkResource newForStoneNamed: '   ' host: 'host' netldi: '50377' ] raise: Error
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testEmptyNetldiFails [
++	self should: [ GsNetworkResource newForStoneNamed: 'gs64stone' host: 'host' netldi: nil ] raise: Error;
++		should: [ GsNetworkResource newForStoneNamed: 'gs64stone' host: 'host' netldi: '' ] raise: Error;
++		should: [ GsNetworkResource newForStoneNamed: 'gs64stone' host: 'host' netldi: '   ' ] raise: Error
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testIntegerNetldi [
++	| nrs |
++	nrs := GsNetworkResource newForStoneNamed: 'gs64stone' host: 'host' netldi: 50377.
++	self assert: nrs netldi equals: '50377';
++		assert: nrs asNrsString equals: '!@host#netldi:50377!gs64stone'
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testNrsRequiredOnly [
++	self assert: (GsNetworkResource newForStoneNamed: 'gs64stone' host: 'host' netldi: '50377') asNrsString
++		equals: '!@host#netldi:50377!gs64stone'
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testNrsWithDirPattern [
++	self assert: (GsNetworkResource newWithName: 'gs64stone' host: 'host' netldi: '50377'
++			dirPattern: '/tmp' logPattern: nil) asNrsString
++		equals: '!@host#netldi:50377#dir:/tmp!gs64stone'
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testNrsWithLogAndDirPatterns [
++	"Cuis: #log: before #dir:, the order asNrsString writes them in."
++	self assert: (GsNetworkResource newWithName: 'gs64stone' host: 'host' netldi: '50377'
++			dirPattern: '/tmp' logPattern: 'gem%N.log') asNrsString
++		equals: '!@host#netldi:50377#log:gem%N.log#dir:/tmp!gs64stone'
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testNrsWithLogPattern [
++	self assert: (GsNetworkResource newWithName: 'gs64stone' host: 'host' netldi: '50377'
++			dirPattern: nil logPattern: 'gem%N.log') asNrsString
++		equals: '!@host#netldi:50377#log:gem%N.log!gs64stone'
++]
++
++{ #category : 'cuis extensions' }
++GsNetworkResourceTest >> testTrimsEveryField [
++	"Cuis: issue #5 of PharoGemStoneFFI, on the five fields."
++	| nrs |
++	nrs := GsNetworkResource newWithName: ' gs64stone ' host: ' host ' netldi: ' 50377 '
++		dirPattern: ' /tmp ' logPattern: ' gem.log '.
++	self assert: nrs name equals: 'gs64stone';
++		assert: nrs host equals: 'host';
++		assert: nrs netldi equals: '50377';
++		assert: nrs dirPattern equals: '/tmp';
++		assert: nrs logPattern equals: 'gem.log';
++		assert: nrs asNrsString equals: '!@host#netldi:50377#log:gem.log#dir:/tmp!gs64stone'
++]
+-- 
+2.53.0.windows.1
+

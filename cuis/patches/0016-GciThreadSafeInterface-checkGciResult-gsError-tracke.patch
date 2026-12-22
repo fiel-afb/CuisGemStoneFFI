@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andros <andros@local>
+Date: Mon, 21 Dec 2026 23:37:19 -0300
+Subject: [PATCH 16/33] GciThreadSafeInterface>>checkGciResult:gsError:tracker:
+ errors leave nothing behind in the gem
+
+PharoGemStoneFFI leaves the GsProcess of a runtime error suspended in the gem, with its OOPs in the
+export set. The port discards it (GciTsClearStack) and releases them (GciTsReleaseObjs) before the GciError
+is signaled, except the OOPs the program still holds (#unheldOopsAmong:), unless keepErrorContext: true.
+
+Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
+---
+ .../GciThreadSafeInterface.class.st           | 88 ++++++++++++++++++-
+ src/GemStoneFFI/GsSession.class.st            | 14 +++
+ 2 files changed, 101 insertions(+), 1 deletion(-)
+
+diff --git a/src/GemStoneFFI/GciThreadSafeInterface.class.st b/src/GemStoneFFI/GciThreadSafeInterface.class.st
+index 2682ff3..5bdbfb1 100755
+--- a/src/GemStoneFFI/GciThreadSafeInterface.class.st
++++ b/src/GemStoneFFI/GciThreadSafeInterface.class.st
+@@ -220,10 +220,14 @@ localResult := self class asLocalObject: result.
+ { #category : 'error handling' }
+ GciThreadSafeInterface >> checkGciResult: gciResult gsError: gsError tracker: tracker [
+ 
++"Cuis: newForError:tracker:interface: (Pharo: newForError:tracker:), as every error of this class, so that the
++error goes through #prepareError: before it is signaled: a fatal error forgets the session (otherwise the
++interface keeps a dead GciSession and the next call crashes or fails obscurely), and the GsProcess suspended at
++the error, if any, is discarded unless #keepErrorContext."
+ gciResult >= 0 ifTrue:[ ^ self ].
+ 
+ "Call failed, return an exception"
+-^ GciError newForError: gsError tracker: tracker
++^ GciError newForError: gsError tracker: tracker interface: self
+ ]
+ 
+ { #category : 'error handling' }
+@@ -235,6 +239,16 @@ GciThreadSafeInterface >> checkSpaceForBufferSize: bufSize resultSize: resultSiz
+ 		  ' bytes)')] ensure:[ tracker freeAll ].
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> clearStackOf: processOop [
++	"GciTsClearStack: discard the GsProcess suspended at an error. Answers whether the GCI confirmed."
++	| gsError r |
++	session ifNil: [ ^ false ].
++	gsError := GciErrSType externalNew.
++	r := [ self ffiDo: [ self gciTsClearStack: session gsProcess: processOop gsError: gsError getHandle ] ] ensure: [ gsError free ].
++	^ r = 1
++]
++
+ { #category : 'remote execution' }
+ GciThreadSafeInterface >> doExecuteString: sourceString tracker: tracker [
+ 
+@@ -439,6 +453,13 @@ tracker freeAll.
+ ^ true
+ ]
+ 
++{ #category : 'cuis ffi calls' }
++GciThreadSafeInterface >> gciTsClearStack: sess gsProcess: gsProcess gsError: gsError [
++	"BoolType GciTsClearStack(GciSession sess, OopType gsProcess, GciErrSType *err)"
++	<cdecl: int32 'GciTsClearStack' (void* uint64 void*)>
++	^ self externalCallFailed
++]
++
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsExecuteFetchBytes: sess sourceString: sourceString sourceStringSize: sourceStringSize sourceOop: sourceOop contextObject: contextObject symbolList: symbolList resultBuffer: resultBuffer resultBufferSize: resultBufferSize gsError: gsError [
+ 	"int64 GciTsExecuteFetchBytes(void * sess, const char* sourceString, int64 sourceStringSize, OopType sourceOop, OopType contextObject, OopType symbolList, char *resultBuffer, int64 resultBufferSize, GciErrSType *gsError)
+@@ -516,6 +537,13 @@ GciThreadSafeInterface >> gciTsNbResult: sess gsError: gsError [
+ 	^ self externalCallFailed
+ ]
+ 
++{ #category : 'cuis ffi calls' }
++GciThreadSafeInterface >> gciTsReleaseObjs: sess oops: buf count: count gsError: gsError [
++	"BoolType GciTsReleaseObjs(GciSession sess, OopType *buf, int count, GciErrSType *err)"
++	<cdecl: int32 'GciTsReleaseObjs' (void* void* int32 void*)>
++	^ self externalCallFailed
++]
++
+ { #category : 'ffi calls' }
+ GciThreadSafeInterface >> gciTsVersion: buffer bufferSize: bufSize [
+ 	"Low level FFI call to logout using the Gci thread-safe library.
+@@ -576,6 +604,19 @@ GciThreadSafeInterface >> isLoggedIn [
+ ^ session ~~ nil
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> keepErrorContext [
++	^ keepErrorContext == true
++]
++
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> keepErrorContext: aBoolean [
++	"false (default): on an error the suspended GsProcess is discarded (GciTsClearStack) and the error's OOPs released.
++	true: they stay in the gem, for an extension package to keep (#suspendProcessOf:, a hook);
++	the GciError's #suspension answers it."
++	keepErrorContext := aBoolean
++]
++
+ { #category : 'Login' }
+ GciThreadSafeInterface >> loginWithHostUserId: hostId hostPassword: hostPw gsUserId: gsUserId gsPassword: gsPw sessionParameters: parms [
+ 
+@@ -677,6 +718,51 @@ result := GciError newForError:  gsError. "Build a coherent exception before fre
+ 
+ ]
+ 
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> prepareError: aGciError [
++	"Called before a GciError of this session is signaled; the error is a value and stays one. Three cases:
++	- fatal: the session is gone (#forgetSession).
++	- #keepErrorContext: the GsProcess suspended at the error and the error's OOPs stay in the gem, kept by
++	  an extension package (#suspendProcessOf:, a hook); without one
++	  they just stay, as in PharoGemStoneFFI.
++	- otherwise: the GsProcess is discarded (GciTsClearStack) and the error's OOPs released, except those the
++	  program holds (#unheldOopsAmong:), so that errors do not pile up suspended processes in the gem."
++	aGciError interface: self.
++	aGciError isFatal ifTrue: [ ^ self forgetSession ].
++	session ifNil: [ ^ self ].
++	self keepErrorContext ifTrue: [
++		(self respondsTo: #suspendProcessOf:) ifTrue: [ self suspendProcessOf: aGciError ].
++		^ self ].
++	[ aGciError hasContext ifTrue: [ self clearStackOf: aGciError context ].
++	  self releaseOopsInGem: (self unheldOopsAmong: aGciError errorOops) ] on: Error do: [ :e | e return: nil ]
++]
++
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> unheldOopsAmong: oops [
++	"The OOPs among oops that the session does not hold for the program. The export set of the gem is a set: an
++	error whose receiver, argument or exception object is an OOP the program holds (a raw OOP, or one an extension
++	package keeps in properties at: #exportSet) did not add a second hold to it, so
++	releasing it would release the program's (and the gem could reuse the OOP for another object). Those stay."
++	| held |
++	held := properties ifNotNil: [ :p | p at: #exportSet ifAbsent: [ nil ] ].
++	held ifNil: [ ^ oops ].
++	^ (oops reject: [ :oop | held includesKey: oop ]) asArray
++]
++
++{ #category : 'cuis extensions' }
++GciThreadSafeInterface >> releaseOopsInGem: oops [
++	"GciTsReleaseObjs on these OOPs (Integers)."
++	| tracker gsError buf r |
++	(oops isEmpty or: [ session isNil ]) ifTrue: [ ^ self ].
++	tracker := GsMemoryTracker new.
++	gsError := tracker add: GciErrSType externalNew.
++	buf := ByteArray new: 8 * oops size.
++	oops withIndexDo: [ :oop :i | buf uint64At: 8 * (i - 1) + 1 put: oop ].
++	r := self ffiDo: [ self gciTsReleaseObjs: session oops: buf count: oops size gsError: gsError getHandle ].
++	r = 1 ifFalse: [ ^ GciError newForError: gsError tracker: tracker interface: self ].
++	tracker freeAll
++]
++
+ { #category : 'remote execution (nonblocking)' }
+ GciThreadSafeInterface >> startWaitForResultThread [
+ 
+diff --git a/src/GemStoneFFI/GsSession.class.st b/src/GemStoneFFI/GsSession.class.st
+index 88013c0..434b8f7 100755
+--- a/src/GemStoneFFI/GsSession.class.st
++++ b/src/GemStoneFFI/GsSession.class.st
+@@ -319,6 +319,20 @@ GsSession >> clientVersionStringShort [
+ ^ self gciInterface gciVersionStringShort
+ ]
+ 
++{ #category : 'cuis extensions' }
++GsSession >> keepErrorContext [
++	"Does the session keep the GsProcess an error leaves suspended (GciThreadSafeInterface>>keepErrorContext)?"
++	^ self gciInterface keepErrorContext
++]
++
++{ #category : 'cuis extensions' }
++GsSession >> keepErrorContext: aBoolean [
++	"false (default): the GsProcess an error leaves suspended is discarded before the GciError is signaled. true: it
++	stays in the gem, for an extension package to keep (anError suspension). Delegated
++	to the GciThreadSafeInterface."
++	self gciInterface keepErrorContext: aBoolean
++]
++
+ { #category : 'reflective operations' }
+ GsSession >> doesNotUnderstand: aMessage [
+ 	^ self gciInterface
+-- 
+2.53.0.windows.1
+

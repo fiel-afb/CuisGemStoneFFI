@@ -137,3 +137,10 @@ By default the suite commits nothing to the stone.
 MIT (see `LICENSE`). PharoGemStoneFFI is Copyright (c) 2021 GemTalk Systems, under the MIT license; the
 port is Copyright (c) 2026 Andros. GemStone/S is a product of GemTalk Systems; its client
 libraries are not part of this repository and come under their own license.
+
+## Maintenance
+
+The Cuis port is a patch series on top of upstream. Each series is an immutable branch named after the upstream commit it sits on (`cuis-78f7581` today); `cuis` is a moving pointer to the current series.
+When upstream moves, a new series is created by rebasing the current one onto the new base (never by merging), the `git range-diff` between the two series is saved under `cuis/doc/`, `cuis/pkg` is regenerated with Tonel-Pck, the tests run, and only then `cuis` moves.
+`cuis/patches/` is the same series as files (`git format-patch`, commits touching `src/` only): read them there if you prefer patches to branches; `git diff <base>..cuis -- src/` shows the whole change at once.
+The script that does this lives with the house tooling (`sync-upstream.sh`); it refuses to rewrite a named series.
