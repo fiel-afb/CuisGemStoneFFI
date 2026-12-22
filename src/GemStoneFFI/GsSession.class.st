@@ -333,6 +333,46 @@ GsSession >> keepErrorContext: aBoolean [
 	self gciInterface keepErrorContext: aBoolean
 ]
 
+{ #category : 'cuis extensions' }
+GsSession >> nonBlocking [
+	"Are executions non-blocking (GciThreadSafeInterface>>isNonBlocking)? false by default, as PharoGemStoneFFI."
+	^ self gciInterface isNonBlocking
+]
+
+{ #category : 'cuis extensions' }
+GsSession >> nonBlocking: aBoolean [
+	"true: executeString: and executeStringAndFetchResult... run as GciTsNbExecute with Smalltalk waits (#timeout
+	applies) and the Unix login is GciTsNbLogin; false (default): the blocking calls PharoGemStoneFFI makes.
+	Before the login. Delegated to the GciThreadSafeInterface."
+	self gciInterface nonBlocking: aBoolean
+]
+
+{ #category : 'cuis extensions' }
+GsSession >> probeNetldi [
+	"Is the NetLDI probed over TCP before a blocking login (GciThreadSafeInterface>>isProbingNetldi)? false by default."
+	^ self gciInterface isProbingNetldi
+]
+
+{ #category : 'cuis extensions' }
+GsSession >> probeNetldi: aBoolean [
+	"true: before a blocking GciTsLogin the NetLDI of the gem NRS is probed over TCP within the deadline, so a dead
+	host fails instead of freezing the VM. Before the login. Delegated to the GciThreadSafeInterface."
+	self gciInterface probeNetldi: aBoolean
+]
+
+{ #category : 'cuis extensions' }
+GsSession >> timeout [
+	"Seconds of deadline of the waits in Smalltalk, or nil (no deadline, the default). GciThreadSafeInterface>>timeout."
+	^ self gciInterface timeout
+]
+
+{ #category : 'cuis extensions' }
+GsSession >> timeout: seconds [
+	"The deadline, in seconds, of every wait in Smalltalk (non-blocking executions, the login when nonBlocking or
+	probeNetldi); nil for none. Delegated to the GciThreadSafeInterface."
+	self gciInterface timeout: seconds
+]
+
 { #category : 'reflective operations' }
 GsSession >> doesNotUnderstand: aMessage [
 	^ self gciInterface

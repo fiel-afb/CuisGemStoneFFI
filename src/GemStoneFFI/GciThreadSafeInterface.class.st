@@ -91,6 +91,18 @@ GciThreadSafeInterface class >> isThreadSafe [
 ]
 
 { #category : 'cuis extensions' }
+GciThreadSafeInterface class >> defaultLoginTimeout [
+	"Seconds allowed for a login when #timeout is nil."
+	^ 60
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface class >> supportsNbLogin [
+	"GciTsNbLogin and GciTsNbLoginFinished are declared #if defined(FLG_UNIX) in gcits.hf and are not exported by the Windows DLL."
+	^ self isWindows not
+]
+
+{ #category : 'cuis extensions' }
 GciThreadSafeInterface class >> checkStructLayoutsForVersion: aVersionString [
 	"What it checks (see the class comment): (1) the version is in the range whose headers were read: its major.minor
 	is in #knownStructSizes and it is not older than GsSession class>>minGsVersionString; (2) the C structures as
@@ -162,6 +174,23 @@ GciThreadSafeInterface >> checkClientLibrary [
 	actual = gsVersionString ifFalse: [
 		^ GsVersionError newForRequiredVersion: gsVersionString actualVersion: actual isClient: true ].
 	self class checkStructLayoutsForVersion: actual
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> abandonLogin: aGciSession tracker: tracker [
+	"A non-blocking login that passed its deadline: no GciTs call is valid on it until it finishes, and the
+	library's login thread may still read the strings. A background process asks every half second (up to 10
+	minutes); if the login got in, it logs out; then it frees the strings."
+	[ | x e r t0 |
+		x := ByteArray new: 4.
+		e := GciErrSType externalNew.
+		t0 := Time localMillisecondClock.
+		[ r := [ self ffiDo: [ self gciTsNbLoginFinished: aGciSession executedSessInit: x gsError: e getHandle ] ] on: Error do: [ :k | k return: -1 ].
+		  r = 0 and: [ Time localMillisecondClock - t0 < 600000 ] ] whileTrue: [ (Delay forMilliseconds: 500) wait ].
+		r = 1 ifTrue: [ [ self ffiDo: [ self gciTsNbLogout: aGciSession gsError: e getHandle ] ] on: Error do: [ :k | k return: nil ] ].
+		e free.
+		r = 0 ifFalse: [ tracker freeAll ] ]
+			forkAt: Processor userBackgroundPriority
 ]
 
 { #category : 'assertions' }
@@ -269,7 +298,9 @@ GciThreadSafeInterface >> clearStackOf: processOop [
 GciThreadSafeInterface >> doExecuteString: sourceString tracker: tracker [
 
 "Executes sourceString which is expected to return a Boolean, SmallInteger, String, Symbol or ByteArray not larger than 1024 bytes.
-Raises an error if the remote execute fails or if the result of the remote execute is larger than 1024."
+Raises an error if the remote execute fails or if the result of the remote execute is larger than 1024.
+Cuis: GciError newForError:tracker:interface: (see #checkGciResult:gsError:tracker:). Blocking, as in Pharo;
+#executeString: calls #doExecuteStringNb:tracker: instead when #nonBlocking."
 
 	| result gciResult gsError srcCstring |
 	srcCstring := self
@@ -285,14 +316,54 @@ Raises an error if the remote execute fails or if the result of the remote execu
 		             contextObject: self class oopNil
 		             symbolList: self class oopNil
 		   		       flags: 0
-						 envId: 0
+					 envId: 0
 		             gsError: gsError getHandle ].
 	gciResult == self class oopIllegal 
-		ifTrue:[ ^ GciError newForError: gsError tracker: tracker ].
+		ifTrue:[ ^ GciError newForError: gsError tracker: tracker interface: self ].
 	result := self class asLocalObject: gciResult.
 	^ result == Object
 		ifTrue:[ self doFetchResultByteObject: gciResult maxResultSize: 1024 tracker: tracker ]
 		ifFalse:[ result ]
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> doExecuteStringNb: sourceString tracker: tracker [
+	"#doExecuteString:tracker: when #nonBlocking: GciTsNbExecute + #waitForNbResult (Delays, #timeout) +
+	GciTsNbResult instead of the blocking GciTsExecute_; the same answers."
+	| result gciResult |
+	gciResult := self nbExecuteToOop: sourceString context: self class oopNil tracker: tracker.
+	result := self class asLocalObject: gciResult.
+	^ result == Object
+		ifTrue:[ self doFetchResultByteObject: gciResult maxResultSize: 1024 tracker: tracker ]
+		ifFalse:[ result ]
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> nbExecuteToOop: sourceString context: contextOop tracker: tracker [
+	"GciTsNbExecute of sourceString (a String, as GciTsExecute_ takes it) + #waitForNbResult + GciTsNbResult:
+	the OOP of the result, or a GciError signaled."
+	| gciResult gsError srcCstring |
+	srcCstring := self
+		              convertStringToExternalArgOrNull: sourceString
+		              memoryTracker: tracker.
+	gsError := GciErrSType externalNew.
+	tracker add: gsError.
+	gciResult := self ffiDo:[ self
+		             gciTsNbExecute: session
+		             sourceString: srcCstring getHandle
+		             sourceOop: self class OOP_CLASS_STRING
+		             contextObject: contextOop
+		             symbolList: self class oopNil
+		             flags: 0
+		             envId: 0
+		             gsError: gsError getHandle ].
+	gciResult == 1
+		ifFalse:[ ^ GciError newForError: gsError tracker: tracker interface: self ].
+	self waitForNbResult.
+	gciResult := self ffiDo: [ self gciTsNbResult: session gsError: gsError getHandle ].
+	gciResult == self class oopIllegal
+		ifTrue:[ ^ GciError newForError: gsError tracker: tracker interface: self ].
+	^ gciResult
 ]
 
 { #category : 'remote execution' }
@@ -345,8 +416,11 @@ Raises an error if the remote execute fails or if the result of the remote execu
 	| tracker |
 	self assertLoggedIn.
 	tracker := GsMemoryTracker new.
+	"Cuis: #nonBlocking selects GciTsNbExecute (#doExecuteStringNb:tracker:) over the blocking GciTsExecute_."
+	self isNonBlocking ifTrue: [
+		[ ^ self doExecuteStringNb: sourceString tracker: tracker ] ensure:[ tracker freeAll ] ].
 	[ ^ self doExecuteString: sourceString tracker: tracker ] ensure:[ tracker freeAll ].
-	
+
 ]
 
 { #category : 'remote execution (nonblocking)' }
@@ -394,10 +468,14 @@ If asByteArrayBoolean is true, then the result is expected to be a ByteArray.
 If asByteArrayBoolean is false, then the result expected to be a BytesString.
 
 Raises an error if the remote execute fails or if the result of the remote execute is larger than
-maxSize."
+maxSize.
+Cuis: gsError getHandle. Blocking, as in Pharo; when #nonBlocking,
+#nbExecuteStringAndFetchResultBytes:maxResultSize:asByteArray: instead."
 
 	| tracker srcCstring gciResult result resultBuffer gsError |
 	self assertLoggedIn.
+	self isNonBlocking ifTrue: [
+		^ self nbExecuteStringAndFetchResultBytes: sourceString maxResultSize: maxSize asByteArray: asByteArrayBoolean ].
 	tracker := GsMemoryTracker new.
 	srcCstring := self
 		              convertStringToExternalArgOrNull: sourceString
@@ -415,7 +493,7 @@ maxSize."
 		             symbolList: self class oopNil
 		             resultBuffer: resultBuffer getHandle
 		             resultBufferSize: resultBuffer size
-		             gsError: gsError ].
+		             gsError: gsError getHandle ].
 	self checkGciResult: gciResult gsError: gsError tracker: tracker.
 	self
 		checkSpaceForBufferSize: maxSize
@@ -429,6 +507,42 @@ maxSize."
 ]
 
 { #category : 'cuis extensions' }
+GciThreadSafeInterface >> nbExecuteStringAndFetchResultBytes: sourceString maxResultSize: maxSize asByteArray: asByteArrayBoolean [
+	"#executeStringAndFetchResultBytes:maxResultSize:asByteArray: when #nonBlocking. GciTsExecuteFetchBytes has no
+	non-blocking variant, so: the source runs with GciTsNbExecute (#waitForNbResult: Delays, #timeout), then
+	GciTsExecuteFetchBytes of 'self' in the context of its result fetches the bytes. That second call runs no code of
+	the caller, and it makes the same checks, errors and answers as the blocking path (a byte object with one byte
+	per character, at most maxSize bytes).
+	GciTsNbResult put the result in the export set of the gem, where GciTsExecuteFetchBytes puts nothing: once
+	its bytes are fetched, the result is released (#releaseNbResult:), so that the export set stays as the
+	blocking path leaves it."
+	| tracker resultOop srcCstring gciResult result resultBuffer gsError |
+	tracker := GsMemoryTracker new.
+	[ resultOop := self nbExecuteToOop: sourceString context: self class oopNil tracker: tracker.
+	  srcCstring := self convertStringToExternalArgOrNull: 'self' memoryTracker: tracker.
+	  resultBuffer := tracker add: (GsExternalByteString newWithNull: maxSize).
+	  gsError := tracker add: GciErrSType externalNew.
+	  gciResult := self ffiDo:[ self
+		             gciTsExecuteFetchBytes: session
+		             sourceString: srcCstring getHandle
+		             sourceStringSize: srcCstring sizeNoNull
+		             sourceOop: self class OOP_CLASS_STRING
+		             contextObject: resultOop
+		             symbolList: self class oopNil
+		             resultBuffer: resultBuffer getHandle
+		             resultBufferSize: resultBuffer size
+		             gsError: gsError getHandle ].
+	  self releaseNbResult: resultOop.
+	  self checkGciResult: gciResult gsError: gsError tracker: tracker.
+	  self checkSpaceForBufferSize: maxSize resultSize: gciResult tracker: tracker.
+	  result := asByteArrayBoolean
+		          ifTrue: [ resultBuffer asByteArrayOfSize: gciResult ]
+		          ifFalse: [ resultBuffer asByteStringOfSize: gciResult ] ]
+		ensure: [ tracker freeAll ].
+	^ result
+]
+
+{ #category : 'cuis extensions' }
 GciThreadSafeInterface >> releaseNbResult: oop [
 	"Release in the gem the result of a non-blocking execution that was only read, unless it is a special OOP
 	(nil, a Boolean, a SmallInteger...: never in the export set) or the program holds it (#unheldOopsAmong:).
@@ -438,7 +552,7 @@ GciThreadSafeInterface >> releaseNbResult: oop [
 ]
 
 { #category : 'remote execution' }
-GciThreadSafeInterface >> executeStringAndFetchResultString: sourceString [ 
+GciThreadSafeInterface >> executeStringAndFetchResultString: sourceString [
 
 "Compiles and executes sourceString on GemStone. Assumes the result of the executing is a String object.
 Returns a ByteString on success or raises an exception if an error occurs."
@@ -480,6 +594,13 @@ result ~~ 1 ifTrue:[ ^ GciError newForError: gsError tracker: tracker interface:
 inCall := true.
 tracker freeAll.
 ^ true
+]
+
+{ #category : 'cuis ffi calls' }
+GciThreadSafeInterface >> gciTsBreak: sess hard: hardBool gsError: gsError [
+	"BoolType GciTsBreak(GciSession sess, BoolType hard, GciErrSType *err)"
+	<cdecl: int32 'GciTsBreak' (void* int32 void*)>
+	^ self externalCallFailed
 ]
 
 { #category : 'cuis ffi calls' }
@@ -537,6 +658,22 @@ GciThreadSafeInterface >> gciTsNbExecute: sess sourceString: sourceString source
 	"BoolType GciTsNbExecute(void * sess, const char* sourceString, OopType sourceOop, OopType contextObject, OopType symbolList, int flags, uint16 envId, GciErrSType *gsError)
 	Cuis: <cdecl:> pragma (Pharo: ffiCall:)."
 	<cdecl: int32 'GciTsNbExecute' (void* void* uint64 uint64 uint64 int32 uint16 void*)>
+	^ self externalCallFailed
+]
+
+{ #category : 'cuis ffi calls' }
+GciThreadSafeInterface >> gciTsNbLogin: stnNrs hostUserId: hostUid hostPassword: hostPw hostPwIsEncrypted: hostPwEnc gemNrs: gemNrs gsUserId: gsUid gsPassword: gsPw loginFlags: lFlags haltOnErrorNum: haltNum loginPollSocket: socketPtr [
+	"GciSession GciTsNbLogin(const char *StoneNameNrs, const char *HostUserId, const char *HostPassword, BoolType hostPwIsEncrypted, const char *GemServiceNrs, const char *gemstoneUsername, const char *gemstonePassword, unsigned int loginFlags, int haltOnErrNum, int *loginPollSocket)
+	Starts the login in a thread of the library and returns at once. Unix only."
+	<cdecl: void* 'GciTsNbLogin' (void* void* void* int32 void* void* void* uint32 int32 void*)>
+	^ self externalCallFailed
+]
+
+{ #category : 'cuis ffi calls' }
+GciThreadSafeInterface >> gciTsNbLoginFinished: sess executedSessInit: aBoolPtr gsError: gsError [
+	"int GciTsNbLoginFinished(GciSession sess, BoolType *executedSessionInit, GciErrSType *err)
+	0 = not finished, 1 = logged in, -1 = failed. Unix only."
+	<cdecl: int32 'GciTsNbLoginFinished' (void* void* void*)>
 	^ self externalCallFailed
 ]
 
@@ -648,6 +785,33 @@ GciThreadSafeInterface >> isLoggedIn [
 ]
 
 { #category : 'cuis extensions' }
+GciThreadSafeInterface >> isNonBlocking [
+	^ nonBlocking == true
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> isProbingNetldi [
+	^ probeNetldi == true
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> nonBlocking: aBoolean [
+	"false (the default): #executeString: and #executeStringAndFetchResult... block the VM, as in PharoGemStoneFFI.
+	true: they run as non-blocking calls (GciTsNbExecute, #waitForNbResult, #timeout), and on Unix the login is
+	GciTsNbLogin within the deadline. See the class comment."
+	(aBoolean == true or: [ aBoolean == false ]) ifFalse: [ ^ self error: 'nonBlocking: true or false' ].
+	nonBlocking := aBoolean
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> probeNetldi: aBoolean [
+	"false (the default): the login is the blocking GciTsLogin, as in PharoGemStoneFFI. true: the NetLDI of the gem
+	NRS is probed over TCP within the deadline before a blocking GciTsLogin (#probeNetldiOf:)."
+	(aBoolean == true or: [ aBoolean == false ]) ifFalse: [ ^ self error: 'probeNetldi: true or false' ].
+	probeNetldi := aBoolean
+]
+
+{ #category : 'cuis extensions' }
 GciThreadSafeInterface >> keepErrorContext [
 	^ keepErrorContext == true
 ]
@@ -663,9 +827,18 @@ GciThreadSafeInterface >> keepErrorContext: aBoolean [
 { #category : 'Login' }
 GciThreadSafeInterface >> loginWithHostUserId: hostId hostPassword: hostPw gsUserId: gsUserId gsPassword: gsPw sessionParameters: parms [
 
+"Cuis: the blocking GciTsLogin below, as in Pharo. With #nonBlocking on Unix, the non-blocking
+#nbLoginWithHostUserId:hostPassword:gsUserId:gsPassword:sessionParameters: instead, within the deadline
+(#timeout, 60 s when nil). With #probeNetldi, before the blocking GciTsLogin, the NetLDI of the gem NRS is
+probed over TCP within the deadline (#probeNetldiOf:); GciTsLogin still blocks the VM if that NetLDI accepts the
+connection and does not answer. exBoolPtr is a ByteArray (Pharo: FFIInt32 newBuffer); the handles of the
+strings are passed (the callouts take void*); once logged in, #guardSession."
 |exStnNrs exHostId exHostPw exHostPwEnc exGemNrs exGsUid exGsPw exLoginFlags exHaltOnErrNum exBoolPtr gsError result tracker|
 "This is ugly smalltalk code, but then again, calling an 11 arg fuction using the FFI is ugly business!"
 self assertNotLoggedIn .
+(self isNonBlocking and: [ self class supportsNbLogin ]) ifTrue: [
+	^ self nbLoginWithHostUserId: hostId hostPassword: hostPw gsUserId: gsUserId gsPassword: gsPw sessionParameters: parms ].
+self isProbingNetldi ifTrue: [ self probeNetldiOf: parms ].
 
 "Keep track of all malloced memory with this object."
 tracker := GsMemoryTracker new.
@@ -680,22 +853,23 @@ exGsUid := self convertStringToExternalArgOrNull: gsUserId memoryTracker: tracke
 exGsPw := self convertStringToExternalArgOrNull: gsPw memoryTracker: tracker.
 exLoginFlags := 0.
 exHaltOnErrNum := 0.
-exBoolPtr := FFIInt32 newBuffer .
+exBoolPtr := ByteArray new: 4 .
 gsError := tracker add: GciErrSType externalNew .
 "result is a GsSession (void *)"
 result := self ffiDo:[self gciTsLoginToStone: exStnNrs getHandle
-		hostUserId: exHostId  getHandle 
+		hostUserId: exHostId  getHandle
 		hostPassword: exHostPw  getHandle
-		hostPwIsEncrypted: exHostPwEnc  
+		hostPwIsEncrypted: exHostPwEnc
 		gemNrs: exGemNrs  getHandle
 		gsUserId: exGsUid getHandle
 		 gsPassword: exGsPw getHandle
-		 loginFlags: exLoginFlags 
-		 haltOnErrorNum: exHaltOnErrNum 
-		 executedSessInit: exBoolPtr 
+		 loginFlags: exLoginFlags
+		 haltOnErrorNum: exHaltOnErrNum
+		 executedSessInit: exBoolPtr
 		 err: gsError getHandle ].
-result isNull ifTrue:[ ^ GciError newForError: gsError tracker: tracker ].
+result isNull ifTrue:[ ^ GciError newForError: gsError tracker: tracker interface: self ].
 session := result.
+self guardSession.
 tracker freeAll.
 ^ true
 
@@ -762,6 +936,40 @@ result := GciError newForError:  gsError. "Build a coherent exception before fre
 ]
 
 { #category : 'cuis extensions' }
+GciThreadSafeInterface >> nbLoginWithHostUserId: hostId hostPassword: hostPw gsUserId: gsUserId gsPassword: gsPw sessionParameters: parms [
+	"Unix: GciTsNbLogin, then GciTsNbLoginFinished every 20 ms within the deadline. The strings stay in C memory
+	until the login finishes (the library's login thread reads them after GciTsNbLogin returns); a login that passes
+	the deadline is abandoned (#abandonLogin:tracker:)."
+	| tracker args sockPtr s gsError executed t0 r limit |
+	tracker := GsMemoryTracker new.
+	args := { parms stoneNrs. hostId. hostPw. parms gemNrs. gsUserId. gsPw } collect: [ :each |
+		self convertStringToExternalArgOrNull: each memoryTracker: tracker ].
+	sockPtr := tracker add: (GsExternalByteString new: 8).
+	s := self ffiDo: [ self gciTsNbLogin: (args at: 1) getHandle hostUserId: (args at: 2) getHandle hostPassword: (args at: 3) getHandle
+		hostPwIsEncrypted: 0 gemNrs: (args at: 4) getHandle gsUserId: (args at: 5) getHandle gsPassword: (args at: 6) getHandle
+		loginFlags: 0 haltOnErrorNum: 0 loginPollSocket: sockPtr getHandle ].
+	(s isNil or: [ s isNull ]) ifTrue: [
+		tracker freeAll.
+		^ GciError signalClientError: 'GciTsNbLogin did not start (malloc or socketpair failed)' interface: self ].
+	gsError := GciErrSType externalNew.
+	executed := ByteArray new: 4.
+	limit := (timeout ifNil: [ self class defaultLoginTimeout ]) * 1000.
+	t0 := Time localMillisecondClock.
+	[ r := self ffiDo: [ self gciTsNbLoginFinished: s executedSessInit: executed gsError: gsError getHandle ].
+	  r = 0 and: [ Time localMillisecondClock - t0 < limit ] ] whileTrue: [ (Delay forMilliseconds: 20) wait ].
+	r = 0 ifTrue: [
+		gsError free.
+		self abandonLogin: s tracker: tracker.
+		^ GciError signalClientError: 'login: no answer within ' , (limit // 1000) printString , ' s' interface: self ].
+	tracker freeAll.
+	r = 1 ifFalse: [ ^ GciError newForError: gsError tracker: (GsMemoryTracker new add: gsError; yourself) interface: self ].
+	gsError free.
+	session := s.
+	self guardSession.
+	^ true
+]
+
+{ #category : 'cuis extensions' }
 GciThreadSafeInterface >> prepareError: aGciError [
 	"Called before a GciError of this session is signaled; the error is a value and stays one. Three cases:
 	- fatal: the session is gone (#forgetSession).
@@ -793,6 +1001,28 @@ GciThreadSafeInterface >> unheldOopsAmong: oops [
 ]
 
 { #category : 'cuis extensions' }
+GciThreadSafeInterface >> probeNetldiOf: parms [
+	"Windows (blocking GciTsLogin): connect to the NetLDI port of the gem NRS (the gem resource's host and netldi,
+	where GciTsLogin connects first) within the deadline, so a wrong or dead host fails here instead of freezing
+	the VM. Skipped when the NetLDI is a name (not a port number) or Network-Kernel is not loaded."
+	| socketClass resolver res port address socket limit |
+	socketClass := Smalltalk at: #Socket ifAbsent: [ ^ self ].
+	resolver := Smalltalk at: #NetNameResolver ifAbsent: [ ^ self ].
+	res := parms gemResource.
+	(res netldi notNil and: [ res netldi notEmpty and: [ res netldi allSatisfy: [ :c | c isDigit ] ] ]) ifFalse: [ ^ self ].
+	res host ifNil: [ ^ GciError signalClientError: 'login: the gem resource has no host' interface: self ].
+	limit := timeout ifNil: [ self class defaultLoginTimeout ].
+	port := res netldi asNumber.
+	address := [ resolver addressForName: res host ] on: Error do: [ :e | e return: nil ].
+	address ifNil: [ ^ GciError signalClientError: 'login: cannot resolve host ' , res host interface: self ].
+	socket := socketClass newTCP.
+	[ [ socket connectTo: address port: port waitForConnectionFor: limit ]
+		on: Error
+		do: [ :e | e return: (GciError signalClientError: 'login: no NetLDI at ' , res host , ':' , port printString , ' within ' , limit printString , ' s (' , e messageText asString , ')' interface: self) ] ]
+			ensure: [ socket destroy ]
+]
+
+{ #category : 'cuis extensions' }
 GciThreadSafeInterface >> releaseOopsInGem: oops [
 	"GciTsReleaseObjs on these OOPs (Integers)."
 	| tracker gsError buf r |
@@ -804,6 +1034,15 @@ GciThreadSafeInterface >> releaseOopsInGem: oops [
 	r := self ffiDo: [ self gciTsReleaseObjs: session oops: buf count: oops size gsError: gsError getHandle ].
 	r = 1 ifFalse: [ ^ GciError newForError: gsError tracker: tracker interface: self ].
 	tracker freeAll
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> softBreak [
+	"GciTsBreak(sess, FALSE): the gem signals error 6003 in the code it runs."
+	| gsError |
+	session ifNil: [ ^ self ].
+	gsError := GciErrSType externalNew.
+	[ self ffiDo: [ self gciTsBreak: session hard: 0 gsError: gsError getHandle ] ] ensure: [ gsError free ]
 ]
 
 { #category : 'remote execution (nonblocking)' }
@@ -820,6 +1059,19 @@ GciThreadSafeInterface >> startWaitForResultThread [
 	].
 ] fork .
 ^ true
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> timeout [
+	"Seconds of deadline for each wait in Smalltalk (#waitForNbResult; nil: no deadline) and for the login when
+	#nonBlocking or probeNetldi (nil: 60). See the class comment."
+	^ timeout
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> timeout: seconds [
+	(seconds isNil or: [ seconds isNumber and: [ seconds > 0 ] ]) ifFalse: [ ^ self error: 'timeout: nil or a number of seconds > 0' ].
+	timeout := seconds
 ]
 
 { #category : 'cuis extensions' }
