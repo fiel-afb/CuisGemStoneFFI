@@ -163,6 +163,21 @@ GsExternalByteString >> stringFrom: aByteArray size: n [
 	^ result
 ]
 
+{ #category : 'cuis extensions' }
+GsExternalByteString >> wipe [
+	"Zeros over my memory, 8 bytes per primitive and the rest byte by byte."
+	| words |
+	words := size // 8.
+	1 to: words do: [ :i | handle uint64At: 8 * (i - 1) + 1 put: 0 ].
+	8 * words + 1 to: size do: [ :i | handle uint8At: i put: 0 ]
+]
+
+{ #category : 'cuis extensions' }
+GsExternalByteString >> wipesOnFree [
+	"Whether #free will zero my memory first (the image wrote into it)."
+	^ wipeOnFree == true
+]
+
 { #category : 'accessing' }
 GsExternalByteString >> sizeNoNull [
 
