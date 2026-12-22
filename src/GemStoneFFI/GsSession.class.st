@@ -181,19 +181,33 @@ sess logoutNbNoError. "Will not block"
 { #category : 'version management' }
 GsSession class >> gsMajorVersionFromString: aString [
 
-^ (aString at: 1) digitValue
+"Cuis: the first field of the version string (#gsVersionPartsFromString:), not its first character."
+^ (self gsVersionPartsFromString: aString) at: 1
 ]
 
 { #category : 'version management' }
 GsSession class >> gsMinorVersionFromString: aString [
 
-^ (aString at: 3) digitValue
+"Cuis: the second field of the version string, so that '3.10.0' is minor 10 (Pharo reads the third character)."
+^ (self gsVersionPartsFromString: aString) at: 2
 ]
 
 { #category : 'version management' }
 GsSession class >> gsPatchVersionFromString: aString [
 
-^ (aString at: 5) digitValue
+"Cuis: the third field of the version string (0 when there is none)."
+^ (self gsVersionPartsFromString: aString) at: 3
+]
+
+{ #category : 'version management' }
+GsSession class >> gsVersionPartsFromString: aString [
+	"Cuis: major, minor and patch of a GemStone version string ('3.7.6' -> #(3 7 6); '3.10' -> #(3 10 0)), parsed
+	on the dots. Anything that is not two or three fields of digits is refused with a clear error."
+	| parts |
+	parts := (aString isString ifTrue: [ aString asString findTokens: '.' ] ifFalse: [ #() ]) asArray.
+	((parts size between: 2 and: 3) and: [ parts allSatisfy: [ :s | s notEmpty and: [ s allSatisfy: [ :c | c isDigit ] ] ] ])
+		ifFalse: [ ^ self error: 'not a GemStone version string (major.minor[.patch]): ' , aString printString ].
+	^ { (parts at: 1) asNumber. (parts at: 2) asNumber. parts size = 3 ifTrue: [ (parts at: 3) asNumber ] ifFalse: [ 0 ] }
 ]
 
 { #category : 'class initialization' }
@@ -344,7 +358,9 @@ coldStart ifTrue:[ self initialize ; cleanupOldSessions ].
 { #category : 'version management' }
 GsSession class >> validateVersionString: verString [
 
-"Must be 3.x"
+"Must be 3.x
+Cuis: the fields come from #gsVersionPartsFromString: (so '3.10.0' is minor 10); the rule is Pharo's: major 3,
+at least 3.7.1."
 | major minor patch |
 major := self gsMajorVersionFromString: verString .
 major == self minGsMajorVersion 
