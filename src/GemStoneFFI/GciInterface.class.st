@@ -302,9 +302,14 @@ GciInterface class >> oopNil [
 { #category : 'converting' }
 GciInterface class >> oopToSmallInt: anOopType [
 
-"GciInterface oopToSmallInt: 5330"
+"GciInterface oopToSmallInt: 5330
+Fix (not in PharoGemStoneFFI): an OopType is unsigned, so a negative SmallInteger has its top bit set and
+is made negative before the shift."
+| signed |
 ^ (self oopIsSmallInt: anOopType)
- ifTrue:[anOopType bitShift: self OOP_NUM_TAG_BITS negated ]
+ ifTrue:[
+	signed := anOopType >= (1 bitShift: 63) ifTrue: [ anOopType - (1 bitShift: 64) ] ifFalse: [ anOopType ].
+	signed bitShift: self OOP_NUM_TAG_BITS negated ]
 ifFalse:[ anOopType error: 'receiver is not a GemStone SmallInteger']
 
 ]
