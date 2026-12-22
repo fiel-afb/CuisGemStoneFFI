@@ -90,6 +90,80 @@ GciThreadSafeInterface class >> isThreadSafe [
 	^ true
 ]
 
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface class >> checkStructLayoutsForVersion: aVersionString [
+	"What it checks (see the class comment): (1) the version is in the range whose headers were read: its major.minor
+	is in #knownStructSizes and it is not older than GsSession class>>minGsVersionString; (2) the C structures as
+	GemStoneFFI lays them out (GciStructLayout, from #fieldsDesc) have the sizeof() written down from those headers.
+	Both sides of (2) are in this image: it is internal consistency, not a measure of the library. A version out of
+	the range, or a size that does not match, signals GsLayoutError (a GsVersionError whose fault is this package's
+	table, isClient nil). Answers true."
+	| key sizes |
+	key := self majorMinorOf: aVersionString.
+	sizes := self knownStructSizes at: key ifAbsent: [
+		^ GsLayoutError signalNoStructLayoutsFor: aVersionString known: self knownStructSizes keys asSortedCollection asArray ].
+	(self version: aVersionString isOlderThan: GsSession minGsVersionString) ifTrue: [
+		^ GsVersionError newForRequiredVersion: GsSession minGsVersionString actualVersion: aVersionString asString isClient: true ].
+	sizes keysAndValuesDo: [ :className :expected | | computed |
+		computed := (Smalltalk at: className) layout byteSize.
+		computed = expected ifFalse: [
+			^ GsLayoutError signalStruct: className size: computed expected: expected version: aVersionString ] ].
+	^ true
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface class >> knownStructSizes [
+	"major.minor -> (structure class name -> sizeof() in the C headers, x86-64).
+	3.7: read from gci.ht and gcits.ht of 3.7.6 (GciErrSType 2168, GciTsObjInfo 40), and taken for every 3.7.x from
+	GsSession class>>minGsVersionString (3.7.1) on: that is an assumption (GemTalk keeps these structures within a
+	minor version), not a measure; the library cannot tell its sizes at run time. Add a major.minor only after
+	reading its headers."
+	^ KnownStructSizes ifNil: [
+		KnownStructSizes := Dictionary new.
+		KnownStructSizes at: '3.7' put: (Dictionary new at: #GciErrSType put: 2168; at: #GciTsObjInfo put: 40; yourself).
+		KnownStructSizes ]
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface class >> version: aVersionString isOlderThan: otherVersionString [
+	"Compare dotted versions number by number ('3.7.0' is older than '3.7.1'; a part that is not a number counts 0)."
+	| a b |
+	a := (aVersionString asString findTokens: '.') collect: [ :p | (p allSatisfy: [ :c | c isDigit ]) ifTrue: [ p asNumber ] ifFalse: [ 0 ] ].
+	b := (otherVersionString asString findTokens: '.') collect: [ :p | (p allSatisfy: [ :c | c isDigit ]) ifTrue: [ p asNumber ] ifFalse: [ 0 ] ].
+	1 to: (a size max: b size) do: [ :i | | x y |
+		x := i <= a size ifTrue: [ a at: i ] ifFalse: [ 0 ].
+		y := i <= b size ifTrue: [ b at: i ] ifFalse: [ 0 ].
+		x = y ifFalse: [ ^ x < y ] ].
+	^ false
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface class >> majorMinorOf: aVersionString [
+	"'3.7.6' -> '3.7'"
+	| parts |
+	parts := aVersionString asString findTokens: '.'.
+	parts size < 2 ifTrue: [ ^ GsLayoutError signalNoStructLayoutsFor: aVersionString known: self knownStructSizes keys asSortedCollection asArray ].
+	^ (parts at: 1) , '.' , (parts at: 2)
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface class >> newForGsVersion: gsVersionString [
+	"Cuis: the library is checked before the interface is answered (#checkClientLibrary): its version must be
+	gsVersionString, and the C structures must have the sizes known for it. Otherwise GsVersionError."
+	^ (super newForGsVersion: gsVersionString) checkClientLibrary; yourself
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> checkClientLibrary [
+	"The version the library reports (GciTsVersion) must be the one this interface was made for, and GemStoneFFI
+	must know the layout of the C structures for it. GsVersionError otherwise (isClient true)."
+	| actual |
+	actual := self gciVersionStringShort.
+	actual = gsVersionString ifFalse: [
+		^ GsVersionError newForRequiredVersion: gsVersionString actualVersion: actual isClient: true ].
+	self class checkStructLayoutsForVersion: actual
+]
+
 { #category : 'assertions' }
 GciThreadSafeInterface >> assertLoggedIn [
 

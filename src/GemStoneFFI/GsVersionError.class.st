@@ -1,5 +1,10 @@
 "
 I am the error raised when the FFI detects the GCI client (client library) or GCI server (gem) version is not supported by the FFI.
+
+Cuis: also raised by GciThreadSafeInterface class>>newForGsVersion: when the client library reports another
+version than the one asked for (isClient true). When GemStoneFFI does not know the layout of the C structures
+for that version, or a computed layout does not have the size known for it, the error is my subclass
+GsLayoutError (isClient nil: the fault is this package's table, not the library).
 "
 Class {
 	#name : 'GsVersionError',
