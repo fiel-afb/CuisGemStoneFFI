@@ -289,16 +289,17 @@ GciInterface class >> oopTrue [
 
 { #category : 'initialize' }
 GciInterface class >> resetFfiMethods [
-	"Reset the FFI methods to their non-compiled form to force them to be reinitialised with the current library version"
+	"Reset the FFI methods to their non-compiled form to force them to be reinitialised with the current library version.
+	Cuis: a callout method keeps the address of its C function in its ExternalLibraryFunction (the first literal)
+	once called; making that address null makes the next call look the function up again, in the library of
+	its receiver. Pharo puts the uncompiled ffiCall: methods back. Pharo also writes to Stdio, which Cuis has not."
 
-	Stdio stdout << 'GciInterface: resetFfiMethods'; lf.
-	Transcript crShow: 'GciInterface: resetFfiMethods' .
-	self package classes do: [ :cls |
-		cls methods do: [ :cm |
-			(cm hasProperty: #ffiNonCompiledMethod) ifTrue:
-				[ cm methodClass methodDict
-					at: cm selector
-					put: (cm propertyAt: #ffiNonCompiledMethod) ] ] ].
+	Transcript newLine; show: 'GciInterface: resetFfiMethods' .
+	GciInterface withAllSubclassesDo: [ :cls |
+		cls methodsDo: [ :cm | | lit |
+			cm numLiterals > 0 ifTrue: [
+				lit := cm literalAt: 1.
+				((lit isKindOf: ExternalFunction) and: [ lit getHandle notNil ]) ifTrue: [ lit getHandle beNull ] ] ] ].
 
 ]
 
