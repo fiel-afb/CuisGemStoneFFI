@@ -153,8 +153,10 @@ Host := hostOrIp
 ]
 
 { #category : 'testing' }
-GemStoneFFITestCase class >> isAbstract [ 
-^ self name = GemStoneFFITestCase
+GemStoneFFITestCase class >> isAbstract [
+"Fix (not in PharoGemStoneFFI): compare the class (Pharo compares the class name, a Symbol, with the class, so it
+is never true)."
+^ self == GemStoneFFITestCase
 
 ]
 
