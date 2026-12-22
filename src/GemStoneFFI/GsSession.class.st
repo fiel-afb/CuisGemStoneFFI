@@ -5,7 +5,22 @@ Instance Variables
 	gciInterface:			<GciLegacyInterface or GciThreadSafeInterface >
 	sessionParameters:		<GsSessionParameters >
 
-
+Cuis: the public API of a session, in one place (everything else reaches the interface by doesNotUnderstand:):
+- creation: class>>newForGsVersion:threadSafe:, class>>newForGsVersion:threadSafe:stone:host:netldi:,
+  sessionParameters:.
+- flags of the Cuis port, before the login (explicit here, delegated to the GciThreadSafeInterface; off by
+  default, as PharoGemStoneFFI behaves): nonBlocking:/nonBlocking, probeNetldi:/probeNetldi, timeout:/timeout,
+  keepErrorContext:/keepErrorContext.
+- login and logout: loginWithGsUser:password:, loginWithGsUser:password:hostUserId:hostPassword:, logout,
+  logoutNoError, logoutNbNoError, isLoggedIn.
+- execution (PharoGemStoneFFI): executeString:, executeStringAndFetchResultString:(maxResultSize:),
+  executeStringAndFetchResultByteArray:(maxResultSize:), executeStringNb:, getNbCallStatusWithMaxDelay:,
+  blockAndFetchNbResult, executeStringAndDetachNb:.
+- the gem: gemSessionId, gemProcessId, gemLogFileName, gemLogFileNameContents, keepGemLog; versions:
+  clientVersionString(Short), serverVersionString(Short), gciVersionString.
+- the class: allSessions (weak registry), logoutAll, droppedSessions / droppedSessionCount (sessions the
+  GsSessionGuard logged out because their interface was garbage collected while logged in).
+Version strings ('3.7.6', '3.10.0') are parsed on the dots (class>>gsVersionPartsFromString:), not by position.
 "
 Class {
 	#name : 'GsSession',
@@ -15,7 +30,9 @@ Class {
 		'sessionParameters'
 	],
 	#classVars : [
-		'AllSessions'
+		'AllSessions',
+		'DroppedSessionCount',
+		'DroppedSessions'
 	],
 	#category : 'GemStoneFFI',
 	#package : 'GemStoneFFI'
@@ -182,14 +199,16 @@ GsSession class >> gsPatchVersionFromString: aString [
 { #category : 'class initialization' }
 GsSession class >> initialize [ 
 
-"Init class var"
-AllSessions ifNil:[ AllSessions := IdentitySet new ].
+"Init class var
+Cuis: a WeakIdentitySet (Pharo: IdentitySet), so that a session the program drops without a logout can be
+garbage collected; then the finalization of its GciThreadSafeInterface logs it out (#guardSession there).
+A registry left by an earlier version of the package is converted."
+(AllSessions isNil or: [ (AllSessions isKindOf: WeakIdentitySet) not ])
+	ifTrue: [ AllSessions := WeakIdentitySet withAll: (AllSessions ifNil: [ #() ]) asArray ].
 
-"Add startup hook to clear stale sessions."
-(SessionManager default hasRegistered: self name asString)
-  ifFalse:[ SessionManager default register: (ClassSessionHandler forClassNamed: self name asString)
-				inCategory: SessionManager default systemCategory.
-		].
+"Add startup hook to clear stale sessions.
+Cuis: the startup list of Smalltalk (Pharo: SessionManager)."
+Smalltalk addToStartUpList: self.
 ]
 
 { #category : 'version management' }
@@ -272,6 +291,47 @@ GsSession class >> shutdown: aBool [
 
 "Cuis: not registered (Pharo's SessionManager sends it; Cuis would send #shutDown:)."
 Transcript show: ('Got shutdown:', aBool asString)
+]
+
+{ #category : 'cuis extensions' }
+GsSession class >> droppedSessionCount [
+	"How many sessions the GsSessionGuard logged out since the image started, because their interface was garbage
+	collected while logged in (the program dropped the session without a logout)."
+	^ DroppedSessionCount ifNil: [ 0 ]
+]
+
+{ #category : 'cuis extensions' }
+GsSession class >> droppedSessions [
+	"The last 100 sessions the GsSessionGuard logged out (#noteDroppedSession:reason:), oldest first, each an Array:
+	{ DateAndTime of the logout. the GciSession handle, as text (the gem's session number is not known: the guard
+	never executes). the reason }. See #droppedSessionCount for the total."
+	^ (DroppedSessions ifNil: [ #() ]) asArray
+]
+
+{ #category : 'cuis extensions' }
+GsSession class >> noteDroppedSession: handleText reason: aString [
+	"Sent by GsSessionGuard>>logoutNb after GciTsNbLogout of a session whose interface was garbage collected while
+	logged in: the finalization cleanup becomes visible here (#droppedSessions, #droppedSessionCount)."
+	DroppedSessionCount := self droppedSessionCount + 1.
+	DroppedSessions ifNil: [ DroppedSessions := OrderedCollection new ].
+	DroppedSessions addLast: { DateAndTime now. handleText. aString }.
+	[ DroppedSessions size > 100 ] whileTrue: [ DroppedSessions removeFirst ]
+]
+
+{ #category : 'cuis extensions' }
+GsSession class >> logoutAll [
+	"Log out every session still logged in: those of the registry, and the interfaces logged in that the registry no
+	longer reaches (GciThreadSafeInterface class>>loggedInInterfaces). The registry is weak: a GsSession the program
+	dropped leaves it when the garbage collector takes it, and its interface may still be alive and logged in,
+	held by another object; it is logged out here too. Answers how many sessions were logged out here, an Integer;
+	the sessions the GsSessionGuard already logged out on its own are in #droppedSessions (#droppedSessionCount)."
+
+	| all n |
+	all := (AllSessions asArray reject: [ :each | each isNil ]).
+	n := 0.
+	all do: [ :each | each isLoggedIn ifTrue: [ n := n + 1 ]. each logoutNoError ].
+	GciThreadSafeInterface loggedInInterfaces do: [ :each | n := n + 1. each logoutNoError ].
+	^ n
 ]
 
 { #category : 'system startup' }

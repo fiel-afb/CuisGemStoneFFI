@@ -150,6 +150,18 @@ GciThreadSafeInterface class >> version: aVersionString isOlderThan: otherVersio
 ]
 
 { #category : 'cuis extensions' }
+GciThreadSafeInterface class >> loggedInInterfaces [
+	"The interfaces logged in now (a weak registry: one the program dropped is not kept alive by it). GsSession
+	class>>logoutAll uses it to reach sessions that only an object of an extension package still holds."
+	^ (LoggedIn ifNil: [ #() ]) asArray select: [ :each | each notNil and: [ each hasLiveSession ] ]
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface class >> loggedInRegistry [
+	^ LoggedIn ifNil: [ LoggedIn := WeakIdentitySet new ]
+]
+
+{ #category : 'cuis extensions' }
 GciThreadSafeInterface class >> majorMinorOf: aVersionString [
 	"'3.7.6' -> '3.7'"
 	| parts |
@@ -596,6 +608,35 @@ tracker freeAll.
 ^ true
 ]
 
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> forgetSession [
+	"The gem side is gone: no session, no call in progress, and nothing that extensions kept about it; my
+	finalization is no longer needed (#guardSession), nor my place among the logged-in interfaces. Before the
+	properties go, an extension package that kept suspended processes ends them
+	(#endSuspendedProcesses, a hook: the gem dropped them with the session; their objects must know)."
+	(self respondsTo: #endSuspendedProcesses) ifTrue: [ [ self endSuspendedProcesses ] on: Error do: [ :e | e return: nil ] ].
+	session := nil.
+	properties := nil.
+	inCall := false.
+	self class loggedInRegistry remove: self ifAbsent: [ nil ].
+	sessionGuard ifNotNil: [ :guard |
+		sessionGuard := nil.
+		FinalizationRegistry default remove: self ifAbsent: [ nil ].
+		guard forget ]
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> guardSession [
+	"Just logged in: register my finalization (the Cuis FinalizationRegistry, ephemerons), with as executor a
+	GsSessionGuard that holds only the GciSession handle and the library path (see the class comment); it does not
+	reach me, so it does not keep me alive. And join the weak registry of logged-in interfaces."
+	| guard |
+	guard := GsSessionGuard session: session library: gsLibraryPath.
+	sessionGuard := guard.
+	FinalizationRegistry default add: self executor: (ObjectFinalizer new receiver: guard selector: #sessionCollected).
+	self class loggedInRegistry add: self
+]
+
 { #category : 'cuis ffi calls' }
 GciThreadSafeInterface >> gciTsBreak: sess hard: hardBool gsError: gsError [
 	"BoolType GciTsBreak(GciSession sess, BoolType hard, GciErrSType *err)"
@@ -772,6 +813,13 @@ result == 0 ifTrue:[ ^ false ].
 ]
 
 { #category : 'cuis extensions' }
+GciThreadSafeInterface >> hasLiveSession [
+	"Logged in, and the session was not logged out by my GsSessionGuard (which nulls the handle: I am then only
+	waiting to be collected)."
+	^ session notNil and: [ session isNull not ]
+]
+
+{ #category : 'cuis extensions' }
 GciThreadSafeInterface >> isInCall [
 	"Is a non-blocking call in progress on the session (inCall: from #executeStringNb: to its result, and around
 	every wait, #call:)? GciTsCallInProgress does not tell: measured with 3.7.6, it answers 0 while a call started by
@@ -887,16 +935,17 @@ GciThreadSafeInterface >> logout [
 { #category : 'Login' }
 GciThreadSafeInterface >> logoutNbNoError [
 
-"Logout the session and do not wait for a response from the gem."
+"Logout the session and do not wait for a response from the gem.
+Cuis: gsError getHandle; #forgetSession, inside the FFI mutex with the logout, so that no other process (of an
+extension package, say) can make a GCI call with the freed GciSession in between."
 | tracker gsError |
 self isLoggedIn ifFalse:[
-	^ true 
+	^ true
 ].
 
 tracker := GsMemoryTracker new.
 gsError := tracker add: GciErrSType externalNew .
-self ffiDo:[ self gciTsNbLogout: session gsError: gsError ].
-session := nil.
+self ffiDo:[ self gciTsNbLogout: session gsError: gsError getHandle. self forgetSession ].
 tracker freeAll.
 ^true
 
@@ -914,7 +963,8 @@ GciThreadSafeInterface >> logoutNoError: noError [
 
 "Logout the session. If noError is true, then errors are ignored and no exceptions are raised.
 If noError is false, raise an exception if the session is already logged out or if the FFI call returns
-anything but 1."
+anything but 1.
+Cuis: gsError getHandle; #forgetSession, inside the FFI mutex with the logout (see #logoutNbNoError)."
 | result tracker gsError |
 self isLoggedIn ifFalse:[
 	^  noError ifTrue:[ true ] ifFalse:[ self error: 'session is not logged in' ].
@@ -922,8 +972,7 @@ self isLoggedIn ifFalse:[
 
 tracker := GsMemoryTracker new.
 gsError := tracker add: GciErrSType externalNew .
-result := self ffiDo:[ self gciTsLogout: session gsError: gsError ].
-session := nil.
+result := self ffiDo:[ | r | r := self gciTsLogout: session gsError: gsError getHandle. self forgetSession. r ].
 ((result == 1) or:[ noError]) ifTrue:[
 	tracker freeAll.
 	^true
@@ -1034,6 +1083,12 @@ GciThreadSafeInterface >> releaseOopsInGem: oops [
 	r := self ffiDo: [ self gciTsReleaseObjs: session oops: buf count: oops size gsError: gsError getHandle ].
 	r = 1 ifFalse: [ ^ GciError newForError: gsError tracker: tracker interface: self ].
 	tracker freeAll
+]
+
+{ #category : 'cuis extensions' }
+GciThreadSafeInterface >> session [
+	"The GciSession handle (an ExternalAddress), or nil."
+	^ session
 ]
 
 { #category : 'cuis extensions' }
