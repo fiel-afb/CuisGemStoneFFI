@@ -270,6 +270,7 @@ GsSession class >> sessionIsValid: aSession [
 { #category : 'system startup' }
 GsSession class >> shutdown: aBool [
 
+"Cuis: not registered (Pharo's SessionManager sends it; Cuis would send #shutDown:)."
 Transcript show: ('Got shutdown:', aBool asString)
 ]
 
