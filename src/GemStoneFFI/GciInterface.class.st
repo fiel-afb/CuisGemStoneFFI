@@ -199,6 +199,12 @@ GciInterface class >> isThreadSafe [
 	^self subclassResponsibility 
 ]
 
+{ #category : 'cuis extensions' }
+GciInterface class >> isWindows [
+	"Cuis: Smalltalk platformName (Pharo: Smalltalk os environment platform isWindows)."
+	^ Smalltalk platformName = 'Win32'
+]
+
 { #category : 'library path' }
 GciInterface class >> libraryDirectory [
 
@@ -299,23 +305,26 @@ GciInterface class >> resetFfiMethods [
 { #category : 'convenience' }
 GciInterface class >> separator [ 
 
-^ Smalltalk os environment platform isWindows ifTrue:[  $\ ] ifFalse:[ $/ ]
+"Cuis: #isWindows (Pharo: Smalltalk os environment platform isWindows)."
+^ self isWindows ifTrue:[  $\ ] ifFalse:[ $/ ]
 
 ]
 
 { #category : 'convenience' }
 GciInterface class >> sharedLibraryExtension [
+"Cuis: Smalltalk platformName (Pharo: Smalltalk os environment platform)."
 | plat |
-plat := Smalltalk os environment platform .
-plat isWindows ifTrue:[ ^ 'dll' ].
-plat isMacOS ifTrue:[ ^ 'dylib' ].
-plat isUnix ifTrue:[ ^ 'so' ].
+plat := Smalltalk platformName .
+plat = 'Win32' ifTrue:[ ^ 'dll' ].
+plat = 'Mac OS' ifTrue:[ ^ 'dylib' ].
+plat = 'unix' ifTrue:[ ^ 'so' ].
 self error: 'unknown platform'
 ]
 
 { #category : 'convenience' }
 GciInterface class >> vmMemoryModel [
-	^Smalltalk vm is64bit ifTrue:[ 64 ] ifFalse:[ 32 ]
+	"Cuis: Smalltalk wordSize (Pharo: Smalltalk vm is64bit)."
+	^Smalltalk wordSize = 8 ifTrue:[ 64 ] ifFalse:[ 32 ]
 ]
 
 { #category : 'private' }
