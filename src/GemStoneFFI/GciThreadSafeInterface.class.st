@@ -1072,6 +1072,12 @@ GciThreadSafeInterface >> probeNetldiOf: parms [
 ]
 
 { #category : 'cuis extensions' }
+GciThreadSafeInterface >> properties [
+	"State kept here by packages that extend this class (see the class comment)."
+	^ properties ifNil: [ properties := IdentityDictionary new ]
+]
+
+{ #category : 'cuis extensions' }
 GciThreadSafeInterface >> releaseOopsInGem: oops [
 	"GciTsReleaseObjs on these OOPs (Integers)."
 	| tracker gsError buf r |
